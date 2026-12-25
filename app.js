@@ -12,6 +12,7 @@
   const SAMPLE_TRIP = {
     id: SAMPLE_ID,
     isSample: true,
+    seedVer: 2,
     title: 'Shanghai & Hangzhou',
     subtitle: 'A slow winter weekend by the water',
     period: '2026.12.19 — 12.20',
@@ -2475,6 +2476,12 @@
     try { trips = await refreshTrips(); } catch (e) {}
     if (!trips.length) {
       try { await seedSample(); trips = await refreshTrips(); } catch (e) {}
+    } else {
+      // 예전 버전에서 저장된 샘플은 최신 샘플(한자 표기 등)로 한 번 새로 채워 준다
+      const smp = trips.find(function (t) { return t.id === SAMPLE_ID; });
+      if (smp && (smp.seedVer || 1) < 2) {
+        try { await seedSample(); trips = await refreshTrips(); } catch (e) {}
+      }
     }
     let last = null;
     try { last = localStorage.getItem('voyage:lastTrip'); } catch (e) {}
