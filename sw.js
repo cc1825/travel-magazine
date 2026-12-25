@@ -1,5 +1,5 @@
 /* Voyage · 여행 매거진 — offline app-shell cache */
-const CACHE = 'voyage-shell-v3';
+const CACHE = 'voyage-shell-v4';
 const SHELL = [
   './',
   './index.html',

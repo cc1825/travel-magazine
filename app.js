@@ -72,7 +72,8 @@
   const fileInput = $('#fileInput'), jsonInput = $('#jsonInput'), zipInput = $('#zipInput');
   const printRoot = $('#printRoot');
   const uploadSheet = $('#uploadSheet'), curationSheet = $('#curationSheet');
-  const btnCuration = $('#btnCuration');
+  const githubSheet = $('#githubSheet'), shortcutSheet = $('#shortcutSheet');
+  const btnGithub = $('#btnGithub');
   const mqDesktop = window.matchMedia('(min-width: 900px)');
 
   const WD_EN = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
@@ -429,6 +430,7 @@
               '<div class="ov-stat"><b>' + tripStats(trip).photos + '</b><span>PHOTOS</span></div>' +
               '<div class="ov-stat"><b>' + tripStats(trip).places + '</b><span>PLACES</span></div>' +
             '</div>' +
+            '<button class="ov-manage" type="button" data-action="manage-photos" title="선별 결과 열기 · 베스트 다시 고르기">사진 관리 · ' + keptCount(trip) + '장 <span aria-hidden="true">→</span></button>' +
           '</div>' +
           '<div class="ov-right">' +
             '<div class="map-frame">' +
@@ -1582,6 +1584,395 @@
     }
   }
 
+  /* ------------------------------------------------------------------------
+     11-b. GitHub 사진함 (비공개 저장소 직결) · 아이폰 단축어 가이드
+     ------------------------------------------------------------------------ */
+  var GH_LS = 'voyage.github.v1';
+  var GH_DEFAULT = { repo: 'cc1825/travel-photos', branch: 'main', path: 'trips/' };
+  var GH_API = 'https://api.github.com';
+  var ghFolders = [];
+  var ghBusy = false;
+  var ghLoading = false;
+
+  function ghConfig() {
+    const raw = readLS(GH_LS, null) || {};
+    const repo = String(raw.repo || GH_DEFAULT.repo).trim() || GH_DEFAULT.repo;
+    const branch = String(raw.branch || GH_DEFAULT.branch).trim() || GH_DEFAULT.branch;
+    let path = String(raw.path == null ? GH_DEFAULT.path : raw.path).trim();
+    path = path.replace(/^\/+|\/+$/g, '');
+    return { token: cleanKey(raw.token), repo: repo, branch: branch, path: path };
+  }
+  function ghReady() { return Boolean(ghConfig().token); }
+  function ghTokenTail(t) { const s = String(t || ''); return s ? s.slice(-4) : ''; }
+  function ghRepoParts(repo) {
+    const m = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/.exec(String(repo || '').trim());
+    return m ? { owner: m[1], name: m[2] } : null;
+  }
+  function ghTokenProblem(key) {
+    const t = cleanKey(key);
+    if (!t) return 'empty';
+    if (/\s/.test(t)) return 'space';
+    const fine = new RegExp('^github' + '_pat_' + '[A-Za-z0-9_]{20,}$');
+    const classic = new RegExp('^gh' + '[pousr]_' + '[A-Za-z0-9]{20,}$');
+    if (!fine.test(t) && !classic.test(t)) return 'format';
+    return '';
+  }
+  function encPath(p) {
+    return String(p || '').split('/').filter(Boolean).map(encodeURIComponent).join('/');
+  }
+  function joinPath(a, b) {
+    const x = String(a || '').replace(/^\/+|\/+$/g, '');
+    const y = String(b || '').replace(/^\/+|\/+$/g, '');
+    return x && y ? x + '/' + y : (x || y);
+  }
+  function ghContentsUrl(cfg, p, ref) {
+    const parts = ghRepoParts(cfg.repo);
+    const base = GH_API + '/repos/' + parts.owner + '/' + parts.name + '/contents';
+    const tail = p ? '/' + encPath(p) : '';
+    return base + tail + (ref === false ? '' : ('?ref=' + encodeURIComponent(ref || cfg.branch || 'main')));
+  }
+  async function ghFetch(url, token, accept, opts) {
+    opts = opts || {};
+    const headers = Object.assign({ 'Authorization': 'Bearer ' + token, 'Accept': accept || 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' }, opts.headers || {});
+    let res;
+    try { res = await fetch(url, { method: opts.method || 'GET', headers: headers, body: opts.body, cache: 'no-store' }); }
+    catch (e) { throw { status: 0, message: 'network' }; }
+    return res;
+  }
+  async function ghErrFrom(res) {
+    let msg = '';
+    try { const d = await res.json(); msg = (d && d.message) || ''; } catch (e) {}
+    return { status: res.status, message: msg || res.statusText || '' };
+  }
+  function ghErrorText(err) {
+    const s = (err && err.status) || 0;
+    const m = (err && err.message) || '';
+    if (s === 401) return '토큰이 올바르지 않아요 (401). 토큰을 다시 붙여 넣거나 새로 만들어 주세요.';
+    if (s === 403) return /rate limit/i.test(m) ? 'GitHub 요청 한도를 넘었어요 (403). 잠시 뒤 다시 시도해 주세요.' : '이 저장소에 접근할 수 없어요 (403). 토큰의 Repository access와 Contents: Read and write 권한을 확인해 주세요.';
+    if (s === 404) return '저장소를 찾을 수 없어요 (404). 비공개 저장소라면 토큰의 Repository access에 ' + ghConfig().repo + '가 들어 있는지 확인해 주세요.';
+    if (s === 0) return 'GitHub에 연결하지 못했어요 — 네트워크를 확인해 주세요.';
+    return 'GitHub 요청에 실패했어요 (' + s + ')' + (m ? ' — ' + m : '');
+  }
+  async function ghGetRepo(cfg) {
+    const parts = ghRepoParts(cfg.repo);
+    const res = await ghFetch(GH_API + '/repos/' + parts.owner + '/' + parts.name, cfg.token, 'application/vnd.github+json');
+    if (!res.ok) throw await ghErrFrom(res);
+    return res.json();
+  }
+  async function ghListDir(cfg, dirPath) {
+    const res = await ghFetch(ghContentsUrl(cfg, dirPath), cfg.token, 'application/vnd.github+json');
+    if (res.status === 404) return null;
+    if (!res.ok) throw await ghErrFrom(res);
+    const data = await res.json();
+    return Array.isArray(data) ? data : [];
+  }
+  function ghSortImages(list) {
+    return (list || []).filter(function (e) { return e && e.type === 'file' && IMG_EXT_RE.test(e.name || ''); })
+      .sort(function (a, b) { return String(a.name).localeCompare(String(b.name)); });
+  }
+  async function ghScanFolders(cfg) {
+    const entries = await ghListDir(cfg, cfg.path);
+    const list = entries || [];
+    const dirs = list.filter(function (e) { return e && e.type === 'dir'; })
+      .sort(function (a, b) { return String(a.name).localeCompare(String(b.name)); });
+    const rootImgs = ghSortImages(list);
+    const folders = [];
+    for (const d of dirs) {
+      const dpath = d.path || joinPath(cfg.path, d.name);
+      let kids = null;
+      try { kids = await ghListDir(cfg, dpath); } catch (e) { kids = null; }
+      const imgs = ghSortImages(kids || []).map(function (k) { return { name: k.name, path: k.path || joinPath(dpath, k.name) }; });
+      folders.push({ name: d.name, path: dpath, images: imgs });
+    }
+    if (rootImgs.length) {
+      folders.push({ name: '(루트 사진)', path: cfg.path, root: true, images: rootImgs.map(function (k) { return { name: k.name, path: k.path || joinPath(cfg.path, k.name) }; }) });
+    }
+    return folders;
+  }
+  function b64ToBlob(b64, type) {
+    const clean = String(b64 || '').replace(/\s+/g, '');
+    const bin = atob(clean);
+    const len = bin.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i += 1) bytes[i] = bin.charCodeAt(i);
+    return new Blob([bytes], { type: type || 'application/octet-stream' });
+  }
+  async function ghGetRaw(cfg, filePath) {
+    const res = await ghFetch(ghContentsUrl(cfg, filePath, cfg.branch), cfg.token, 'application/vnd.github.raw+json');
+    if (!res.ok) throw await ghErrFrom(res);
+    const ct = String(res.headers.get('content-type') || '').toLowerCase();
+    if (ct.indexOf('application/json') >= 0) {
+      const data = await res.json();
+      if (data && typeof data.content === 'string' && data.encoding === 'base64') return b64ToBlob(data.content, mimeFromName(filePath));
+      throw { status: 415, message: (data && data.message) || 'unexpected response' };
+    }
+    return res.blob();
+  }
+
+  const ghEls = {
+    sheet: githubSheet, repo: $('#ghRepo'), branch: $('#ghBranch'), path: $('#ghPath'),
+    token: $('#ghTokenInput'), connect: $('#ghConnect'), clear: $('#ghClear'), state: $('#ghState'),
+    note: $('#ghNote'), folders: $('#ghFolders'), listSub: $('#ghListSub'), backup: $('#ghBackup')
+  };
+  function ghNoteMsg(text, isError, isBusy) {
+    if (!ghEls.note) return;
+    ghEls.note.textContent = text || '';
+    ghEls.note.className = 'gh-note' + (text ? (isError ? ' is-error' : (isBusy ? '' : ' is-ok')) : '');
+  }
+  function renderGithubState() {
+    const cfg = ghConfig();
+    const saved = Boolean(cfg.token);
+    if (ghEls.state) {
+      ghEls.state.hidden = !saved;
+      ghEls.state.textContent = saved ? ('연결됨 · 끝 4자리 ' + ghTokenTail(cfg.token) + ' · ' + cfg.repo) : '';
+    }
+  }
+  function syncGithubForm() {
+    const cfg = ghConfig();
+    if (ghEls.repo) ghEls.repo.value = cfg.repo;
+    if (ghEls.branch) ghEls.branch.value = cfg.branch;
+    if (ghEls.path) ghEls.path.value = cfg.path ? (cfg.path + '/') : '';
+    if (ghEls.token) {
+      ghEls.token.value = '';
+      ghEls.token.placeholder = cfg.token ? ('저장된 토큰 사용 중 · 끝 4자리 ' + ghTokenTail(cfg.token)) : '토큰을 붙여 넣기';
+    }
+    renderGithubState();
+  }
+  function renderGithubFolders(folders, emptyMsg) {
+    ghFolders = folders || [];
+    if (!ghEls.folders) return;
+    if (!ghFolders.length) {
+      ghEls.folders.innerHTML = '<div class="gh-empty">' + esc(emptyMsg || '사진이 있는 여행 폴더가 없어요.') + '</div>';
+      if (ghEls.listSub) ghEls.listSub.textContent = '';
+      return;
+    }
+    const total = ghFolders.reduce(function (n, f) { return n + f.images.length; }, 0);
+    if (ghEls.listSub) ghEls.listSub.textContent = ghFolders.length + '개 폴더 · 사진 ' + total + '장';
+    ghEls.folders.innerHTML = ghFolders.map(function (f) {
+      const n = f.images.length;
+      return '<div class="gh-folder" data-gh-folder="' + esc(f.name) + '">' +
+        '<span class="gh-folder-ico" aria-hidden="true">' + (f.root ? '📄' : '📁') + '</span>' +
+        '<span class="gh-folder-info"><b>' + esc(f.name) + '</b><i>' + esc(f.path || '') + ' · 사진 ' + n + '장</i></span>' +
+        '<button class="gh-folder-btn" type="button" data-gh-load="' + esc(f.name) + '"' + (n ? '' : ' disabled') + '>' + (n ? '이 여행 불러오기' : '비어 있음') + '</button>' +
+      '</div>';
+    }).join('');
+  }
+  async function ghConnect(opts) {
+    opts = opts || {};
+    if (ghBusy) return;
+    const typed = cleanKey(ghEls.token.value);
+    const repoInput = String(ghEls.repo.value || '').trim() || GH_DEFAULT.repo;
+    const branch = String(ghEls.branch.value || '').trim() || GH_DEFAULT.branch;
+    const path = String(ghEls.path.value == null ? GH_DEFAULT.path : ghEls.path.value).trim().replace(/^\/+|\/+$/g, '');
+    const saved = ghConfig();
+    const token = typed || saved.token;
+    if (!token) { ghNoteMsg('토큰을 먼저 붙여 넣어 주세요 — 위 권한 안내대로 만들면 금방이에요.', true); ghEls.token.focus(); return; }
+    if (typed) {
+      const prob = ghTokenProblem(typed);
+      if (prob === 'space') { ghNoteMsg('토큰 가운데에 공백이 있어요 — 다시 복사해 붙여 넣어 주세요.', true); return; }
+      if (prob === 'format') { ghNoteMsg('토큰 형식이 아니에요 — GitHub에서 만든 토큰 전체를 붙여 넣어 주세요.', true); return; }
+    }
+    const parts = ghRepoParts(repoInput);
+    if (!parts) { ghNoteMsg('저장소는 owner/repo 형식으로 적어 주세요 (예: cc1825/travel-photos).', true); return; }
+    const cfg = { token: token, repo: parts.owner + '/' + parts.name, branch: branch, path: path };
+    ghBusy = true;
+    if (ghEls.connect) ghEls.connect.disabled = true;
+    ghNoteMsg(opts.silent ? '' : '연결을 확인하고 있어요…', false, true);
+    ghEls.folders.innerHTML = '<div class="gh-empty">GitHub에 연결하는 중…</div>';
+    try {
+      await ghGetRepo(cfg);
+      const folders = await ghScanFolders(cfg);
+      writeLS(GH_LS, cfg);
+      ghEls.token.value = '';
+      syncGithubForm();
+      const emptyMsg = '<b>' + esc((cfg.path || '저장소 루트') + '/') + '</b> 폴더에 사진이 아직 없어요 — 📱 단축어로 사진을 올리면 여기에 여행 폴더가 생겨요.';
+      renderGithubFolders(folders, emptyMsg);
+      ghNoteMsg(folders.length ? '연결됐어요 — 여행 폴더를 하나 골라 불러오세요.' : '연결은 됐지만 사진이 있는 여행 폴더가 아직 없어요. 단축어로 먼저 사진을 모아 보세요.', false);
+    } catch (err) {
+      renderGithubFolders([], '연결하지 못했어요 — 위 안내를 확인하고 다시 시도해 주세요.');
+      ghNoteMsg('연결하지 못했어요 — ' + ghErrorText(err), true);
+      renderGithubState();
+    } finally {
+      ghBusy = false;
+      if (ghEls.connect) ghEls.connect.disabled = false;
+    }
+  }
+  let ghClearConfirm = false, ghClearTimer = null;
+  function resetGhClear() {
+    ghClearConfirm = false;
+    clearTimeout(ghClearTimer);
+    if (ghEls.clear) { ghEls.clear.classList.remove('confirm'); ghEls.clear.textContent = '토큰 지우기'; }
+  }
+  function ghClearToken() {
+    if (!ghReady()) { ghNoteMsg('지울 토큰이 없어요.', false); return; }
+    if (!ghClearConfirm) {
+      ghClearConfirm = true;
+      ghEls.clear.classList.add('confirm');
+      ghEls.clear.textContent = '한 번 더 누르면 지워져요';
+      clearTimeout(ghClearTimer);
+      ghClearTimer = setTimeout(resetGhClear, 2600);
+      return;
+    }
+    resetGhClear();
+    writeLS(GH_LS, null);
+    ghEls.token.value = '';
+    syncGithubForm();
+    renderGithubFolders([], '토큰을 지웠어요 — 다시 연결하면 폴더 목록이 나타나요.');
+    ghNoteMsg('토큰을 지웠어요. 이 브라우저에서 GitHub 연결이 해제됐어요.', false);
+    toast('GitHub 토큰을 지웠어요');
+  }
+  async function ghLoadFolder(name) {
+    if (ghLoading) return;
+    const folder = ghFolders.find(function (f) { return f.name === name; });
+    if (!folder || !folder.images.length) { toast('이 폴더에는 사진이 없어요'); return; }
+    const cfg = ghConfig();
+    if (!cfg.token) { ghNoteMsg('토큰을 먼저 입력해 주세요.', true); return; }
+    ghLoading = true;
+    ghEls.folders.querySelectorAll('[data-gh-load]').forEach(function (b) { b.disabled = true; });
+    const total = folder.images.length;
+    ghEls.sheet.hidden = true;
+    showBusy(true, 'GitHub 사진함에서 내려받는 중 · 0 / ' + total + '장', 0.01);
+    const files = [];
+    let failed = 0;
+    let lastErr = null;
+    for (let i = 0; i < total; i += 1) {
+      const item = folder.images[i];
+      setBusy('GitHub 사진함에서 내려받는 중 · ' + (i + 1) + ' / ' + total + '장 · ' + item.name, 0.02 + ((i + 1) / total) * 0.1);
+      try {
+        const blob = await ghGetRaw(cfg, item.path);
+        let f;
+        try { f = new File([blob], item.name, { type: mimeFromName(item.name) }); }
+        catch (e) { f = blob; try { Object.defineProperty(f, 'name', { value: item.name }); } catch (e2) {} }
+        files.push(f);
+      } catch (e) { failed += 1; lastErr = e; console.warn('[github] fetch failed', item.name, e); }
+      if (i % 2 === 1) await nextFrame();
+    }
+    ghLoading = false;
+    if (!files.length) {
+      showBusy(false);
+      ghEls.sheet.hidden = false;
+      renderGithubFolders(ghFolders);
+      ghNoteMsg('사진을 내려받지 못했어요 — ' + ghErrorText(lastErr), true);
+      return;
+    }
+    const mode = state.uploadMode || ((state.trip && state.trip.isSample) ? 'new' : 'add');
+    await handleFiles(files, mode, { extraFailed: failed, openCuration: true });
+  }
+  function ghFolderForTrip(trip) {
+    const date = (trip.days && trip.days[0] && trip.days[0].date) || localDateStr(new Date());
+    const d = parseDateStr(date);
+    return 'trip-' + d.getFullYear() + pad2(d.getMonth() + 1) + pad2(d.getDate());
+  }
+  async function ghBackupCurrent() {
+    if (ghBusy) return;
+    if (!ghReady()) { ghNoteMsg('먼저 토큰을 넣고 연결 확인을 해 주세요.', true); return; }
+    const trip = state.trip;
+    if (!trip || trip.isSample) { ghNoteMsg('먼저 내 여행을 열어 주세요 — 샘플 여행은 백업하지 않아요.', true); return; }
+    const photos = tripPhotos(trip).filter(isKeptPhoto).filter(function (p) { return Boolean(p.blob); });
+    if (!photos.length) { ghNoteMsg('백업할 사진이 없어요.', true); return; }
+    const cfg = ghConfig();
+    const folder = ghFolderForTrip(trip);
+    const dir = joinPath(cfg.path, folder);
+    ghBusy = true;
+    ghEls.backup.disabled = true;
+    ghNoteMsg('GitHub 사진함 ' + dir + '/ 에 백업하고 있어요…', false, true);
+    const existing = {};
+    try { const ex = await ghListDir(cfg, dir); (ex || []).forEach(function (e) { if (e && e.name) existing[e.name] = e.sha; }); } catch (e) {}
+    let ok = 0, fail = 0;
+    for (let i = 0; i < photos.length; i += 1) {
+      const p = photos[i];
+      const fname = 'photo-' + pad2(i + 1) + '.jpg';
+      try {
+        const dataUrl = await blobToDataURL(p.blob);
+        const b64 = String(dataUrl).split(',')[1] || '';
+        const body = { message: 'Voyage backup · ' + (trip.title || 'trip'), content: b64, branch: cfg.branch };
+        if (existing[fname]) body.sha = existing[fname];
+        const res = await ghFetch(ghContentsUrl(cfg, joinPath(dir, fname), false), cfg.token, 'application/vnd.github+json', {
+          method: 'PUT', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' }
+        });
+        if (res.ok) ok += 1; else fail += 1;
+      } catch (e) { fail += 1; console.warn('[github] backup failed', fname, e); }
+      if (i % 2 === 1) await nextFrame();
+    }
+    ghBusy = false;
+    ghEls.backup.disabled = false;
+    if (ok) {
+      ghNoteMsg('현재 여행 ' + ok + '장을 GitHub 사진함 ' + dir + '/ 에 저장했어요.' + (fail ? ' (' + fail + '장은 실패)' : ''), false);
+      toast('GitHub 사진함에 ' + ok + '장을 백업했어요');
+      try { const folders = await ghScanFolders(cfg); renderGithubFolders(folders, '사진이 있는 여행 폴더가 없어요.'); } catch (e) {}
+    } else {
+      ghNoteMsg('백업하지 못했어요 — 토큰의 Contents: Read and write 권한을 확인해 주세요.', true);
+    }
+  }
+  function openGithubSheet() {
+    uploadSheet.hidden = true;
+    ghEls.sheet.hidden = false;
+    syncGithubForm();
+    ghNoteMsg('', false, true);
+    if (ghReady()) {
+      ghEls.folders.innerHTML = '<div class="gh-empty">저장된 토큰으로 여행 폴더를 찾는 중…</div>';
+      ghConnect({ silent: true });
+    } else {
+      ghEls.folders.innerHTML = '<div class="gh-empty">토큰을 넣고 <b>연결 확인</b>을 누르면 <code>' + esc(GH_DEFAULT.path) + '</code> 폴더 목록이 여기에 나타나요.</div>';
+      if (ghEls.listSub) ghEls.listSub.textContent = '';
+    }
+  }
+  function closeGithubSheet() { ghEls.sheet.hidden = true; }
+  function openShortcutSheet() { shortcutSheet.hidden = false; }
+  function closeShortcutSheet() { shortcutSheet.hidden = true; }
+  function copyText(text, btn) {
+    const done = function (ok) {
+      if (btn) {
+        const old = btn.dataset.label || btn.textContent;
+        btn.dataset.label = old;
+        btn.textContent = ok ? '복사됨 ✓' : '복사 실패';
+        btn.classList.toggle('copied', ok);
+        clearTimeout(btn.__copyTimer);
+        btn.__copyTimer = setTimeout(function () { btn.textContent = old; btn.classList.remove('copied'); }, 1800);
+      }
+      toast(ok ? '복사했어요 — 단축어에 붙여 넣으세요' : '복사하지 못했어요 — 길게 눌러 직접 복사해 주세요');
+    };
+    const fallback = function () {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text; ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed'; ta.style.top = '-1000px'; ta.style.opacity = '0';
+        document.body.appendChild(ta); ta.select();
+        const ok = document.execCommand('copy');
+        ta.remove();
+        done(ok);
+      } catch (e) { done(false); }
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { done(true); }, fallback);
+    } else fallback();
+  }
+  function bindGithubEvents() {
+    uploadSheet.addEventListener('click', function (e) {
+      if (e.target.closest('#upGithub')) { openGithubSheet(); return; }
+      if (e.target.closest('#upShortcutGuide')) { openShortcutSheet(); return; }
+    });
+    shortcutSheet.addEventListener('click', function (e) {
+      if (e.target === shortcutSheet || e.target.closest('[data-close]')) { closeShortcutSheet(); return; }
+      const cp = e.target.closest('[data-copy]');
+      if (cp) {
+        const el = document.getElementById(cp.dataset.copy);
+        if (el) copyText(el.textContent, cp);
+        return;
+      }
+    });
+    ghEls.sheet.addEventListener('click', function (e) {
+      if (e.target === ghEls.sheet || e.target.closest('[data-close]')) { closeGithubSheet(); return; }
+      if (e.target.closest('#ghConnect')) { ghConnect({}); return; }
+      if (e.target.closest('#ghClear')) { ghClearToken(); return; }
+      if (e.target.closest('#ghShortcutLink')) { openShortcutSheet(); return; }
+      if (e.target.closest('#ghBackup')) { ghBackupCurrent(); return; }
+      const load = e.target.closest('[data-gh-load]');
+      if (load && !load.disabled) { ghLoadFolder(load.dataset.ghLoad); return; }
+    });
+    if (ghEls.token) ghEls.token.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); ghConnect({}); } });
+  }
+
   function pickDefaultCover(trip) {
     const all = [];
     trip.days.forEach(function (day) {
@@ -1673,7 +2064,8 @@
     return out;
   }
 
-  async function handleFiles(fileList, mode) {
+  async function handleFiles(fileList, mode, opts) {
+    opts = opts || {};
     const raw = Array.from(fileList || []);
     if (!raw.length) return;
     uploadSheet.hidden = true;
@@ -1720,7 +2112,8 @@
     }
     setBusy('선별하고 매거진을 엮는 중…', 0.96);
     await nextFrame();
-    const failedNote = failed ? ' (' + failed + '장은 읽지 못했어요)' : '';
+    const failedTotal = failed + (opts.extraFailed || 0);
+    const failedNote = failedTotal ? ' (' + failedTotal + '장은 읽지 못했어요)' : '';
     try {
       let trip;
       if (mode === 'new') {
@@ -1740,7 +2133,7 @@
       } else {
         applyNavigation(null);
       }
-      if (processed.length > 6 || zipCount) openCurationSheet();
+      if (processed.length > 0) openCurationSheet();
       else renderBook();
       const keptNow = sum ? sum.kept : processed.length;
       const outNow = sum ? sum.out : 0;
@@ -1917,8 +2310,6 @@
   }
   function openUploadSheet(mode) {
     if (mode) state.uploadMode = mode;
-    const g = $('#shortcutGuide');
-    if (g && g.tagName === 'DETAILS') g.open = false;
     uploadSheet.hidden = false;
   }
   function closeUploadSheet() { uploadSheet.hidden = true; }
@@ -1933,9 +2324,11 @@
     else renderCurationSheet();
   }
   function closeCurationSheet() {
+    const wasOpen = !curationSheet.hidden;
     curationSheet.hidden = true;
     state.curCompare = null;
     saveNow();
+    if (wasOpen && state.trip) renderBook();
   }
   function fmtWhen(p) {
     const t = Date.parse(p.takenAt || '');
@@ -2115,7 +2508,7 @@
         if (p) { state.trip.coverPhotoId = p.id; saveNow(); renderBook(); renderCurationSheet(); toast('표지 사진으로 정했어요'); }
         return;
       }
-      if (e.target.closest('#curDone')) { closeCurationSheet(); renderBook(); return; }
+      if (e.target.closest('#curDone')) { closeCurationSheet(); return; }
     });
     curationSheet.addEventListener('change', function (e) {
       const t = e.target;
@@ -2296,8 +2689,12 @@
     });
     btnPrint.addEventListener('click', printBook);
     btnAddPhotos.addEventListener('click', function () { openUploadSheet(state.trip && state.trip.isSample ? 'new' : 'add'); });
-    btnCuration.addEventListener('click', function () { openCurationSheet(); });
+    if (btnGithub) btnGithub.addEventListener('click', function () {
+      state.uploadMode = state.trip && state.trip.isSample ? 'new' : 'add';
+      openGithubSheet();
+    });
     bindSheetEvents();
+    bindGithubEvents();
     btnLibrary.addEventListener('click', openLibrary);
 
     // book delegated
@@ -2308,6 +2705,7 @@
       if (cta) {
         const act = cta.dataset.action;
         if (act === 'photo') { const fig = cta.closest('[data-photo-id]'); if (fig) openPhotoSheet(fig.dataset.photoId); return; }
+        if (act === 'manage-photos') { openCurationSheet(); return; }
         if (act === 'new-trip') { openUploadSheet('new'); return; }
         if (act === 'add-photos') { openUploadSheet('add'); return; }
       }
@@ -2380,6 +2778,7 @@
     librarySheet.addEventListener('click', function (e) { if (e.target === librarySheet) closeLibrary(); });
     librarySheet.querySelectorAll('[data-close]').forEach(function (b) { b.addEventListener('click', closeLibrary); });
     $('#libNew').addEventListener('click', function () { closeLibrary(); openUploadSheet('new'); });
+    $('#libCuration').addEventListener('click', function () { closeLibrary(); openCurationSheet(); });
     $('#libSample').addEventListener('click', showSampleTrip);
     $('#libExport').addEventListener('click', exportCurrentTrip);
     $('#libImport').addEventListener('click', function () { jsonInput.value = ''; jsonInput.click(); });
@@ -2416,6 +2815,8 @@
     // keyboard
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape') {
+        if (!shortcutSheet.hidden) { closeShortcutSheet(); return; }
+        if (!githubSheet.hidden) { closeGithubSheet(); return; }
         if (!uploadSheet.hidden) { closeUploadSheet(); return; }
         if (!curationSheet.hidden) { closeCurationSheet(); return; }
         if (!photoSheet.hidden) { closePhotoSheet(); return; }
@@ -2427,7 +2828,7 @@
       const ae = document.activeElement;
       const editing = ae && (ae.isContentEditable || ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT');
       if (editing) return;
-      if (!photoSheet.hidden || !librarySheet.hidden || !curationSheet.hidden || !uploadSheet.hidden) return;
+      if (!photoSheet.hidden || !librarySheet.hidden || !curationSheet.hidden || !uploadSheet.hidden || !githubSheet.hidden || !shortcutSheet.hidden) return;
       if (e.key === 'ArrowRight') { e.preventDefault(); next(); }
       else if (e.key === 'ArrowLeft') { e.preventDefault(); prev(); }
     });
@@ -2493,7 +2894,9 @@
       applyCuration: applyCuration, curationSummary: curationSummary, curOf: curOf,
       photoScore: photoScore, qualityFlags: qualityFlags, hammingHex: hammingHex, isKeptPhoto: isKeptPhoto,
       geminiKeyProblem: geminiKeyProblem, geminiError: geminiError, geminiReady: geminiReady, geminiConfig: geminiConfig,
-      openCurationSheet: openCurationSheet, openUploadSheet: openUploadSheet, renderCurationSheet: renderCurationSheet
+      openCurationSheet: openCurationSheet, openUploadSheet: openUploadSheet, renderCurationSheet: renderCurationSheet,
+      ghConfig: ghConfig, ghReady: ghReady, ghTokenProblem: ghTokenProblem, ghErrorText: ghErrorText,
+      ghFoldersList: function () { return ghFolders; }, openGithubSheet: openGithubSheet, openShortcutSheet: openShortcutSheet
     };
   }
 

@@ -8,17 +8,26 @@
 ## 사용법
 
 1. 처음 열면 **샘플 여행**(2026 Winter · Shanghai & Hangzhou)이 완성된 매거진으로 열립니다.
-2. `＋ 사진 올리기`(또는 표지의 `＋ 내 여행 만들기`) → **`사진첩에서 한꺼번에 고르기`**로 사진을 고르거나 드래그해 놓으면,
-   - 아이폰 사진첩 검색창에 날짜(`2026년 12월`)·장소(`홍콩`, `디즈니`)를 검색 → 여러 장 손가락으로 드래그 선택 → 100~300장을 그대로 올려도 됩니다.
-   - EXIF의 촬영 일시(`DateTimeOriginal`)로 날짜별 챕터를 자동으로 나누고, GPS 위도·경도를 읽어 동선 지도에 번호 마커와 경로를 그립니다.
-   - EXIF가 없는 사진은 파일 수정일(없으면 현재 날짜)로 안전하게 묶습니다.
-   - 사진은 브라우저에서 긴 변 1200px JPEG로 줄여 IndexedDB에 저장하므로 새로고침해도 유지됩니다.
-   - 보조: `파일 / ZIP으로 올리기`로 `.zip`(단축어 `아카이브 생성` 등)을 그대로 골라도 자동으로 풀려 같은 흐름으로 들어갑니다.
-3. **1단계 자동 선별(무료·브라우저 안)**: 업로드하는 동안 사진마다 dHash(8×8)·선명도(라플라시안 분산)·노출·화면 비율을 계산해
+2. `＋ 사진 올리기`(또는 표지의 `＋ 내 여행 만들기`)를 누르면 **사진 가져오기** 모달이 열립니다.
+   - **`🐙 GitHub 사진함에서 가져오기` (v3 · 메인)**: 비공개 저장소 `cc1825/travel-photos`(branch `main`, 경로 `trips/`)에 쌓인 여행 사진을 직결로 읽어옵니다. 헤더의 `🐙 GitHub` 버튼으로도 바로 엽니다.
+     - **Fine-grained personal access token**을 하나 만들어 Repository access를 **`Only select repositories: cc1825/travel-photos`**, Permissions를 **`Contents: Read and write`** 로만 주고, 시트의 토큰 칸(`type=password`)에 붙여 넣으면 됩니다.
+     - 토큰은 **이 브라우저의 localStorage에만** 저장되고(끝 4자리만 화면에 표시), 공개 저장소에는 절대 올라가지 않습니다. `토큰 지우기`(두 번 눌러 확인)로 언제든 삭제할 수 있습니다.
+     - `연결 확인` → `GET /repos/{owner}/{repo}` 와 `trips/` 폴더 목록을 읽어 `trips/{여행폴더}/` 별 사진 장수를 보여 주고, **`이 여행 불러오기`** 한 번으로 비공개 이미지를 `Accept: application/vnd.github.raw+json` 으로 받아와 자동 분석·선별합니다. `trips/` 바로 아래의 루트 사진도 `(루트 사진)`으로 함께 인식합니다.
+     - 보조 버튼 **`⬆ 현재 여행을 GitHub 사진함에 백업`** 으로 보고 있는 매거진의 채택 사진을 `trips/trip-YYYYMMDD/` 에 올릴 수 있습니다.
+   - **`📱 아이폰 단축어 세팅 (드래그·압축 0번)`**: 사진을 고르지 않고 날짜만 묻는 단축어 하나로 300장을 GitHub 사진함에 모으는 단계별 카드. 토큰 생성 링크와 함께 단축어 액션 순서(`날짜 묻기` → `사진 찾기` → `각 항목에 대해 반복`: 크기 1600px · JPEG(메타데이터 유지) · Base64(줄바꿈 없음) · `URL 콘텐츠 가져오기` PUT)와 **URL · 헤더 · 본문 JSON 원터치 복사 버튼**이 들어 있습니다.
+     - URL: `https://api.github.com/repos/cc1825/travel-photos/contents/trips/[여행폴더명]/[파일명].jpg`
+     - 헤더: `Authorization: Bearer [내_토큰]`, `Accept: application/vnd.github+json`
+     - 본문: `{"message":"add photo","content":"[Base64]"}`
+   - **`사진첩에서 한꺼번에 고르기`**: 아이폰 사진첩 검색창에 날짜(`2026년 12월`)·장소(`홍콩`, `디즈니`)를 검색 → 여러 장 손가락으로 드래그 선택 → 100~300장을 그대로 올려도 됩니다.
+     - EXIF의 촬영 일시(`DateTimeOriginal`)로 날짜별 챕터를 자동으로 나누고, GPS 위도·경도를 읽어 동선 지도에 번호 마커와 경로를 그립니다.
+     - EXIF가 없는 사진은 파일 수정일(없으면 현재 날짜)로 안전하게 묶습니다.
+     - 사진은 브라우저에서 긴 변 1200px JPEG로 줄여 IndexedDB에 저장하므로 새로고침해도 유지됩니다.
+   - **`파일 / ZIP으로 올리기`**: `.zip`(단축어 `아카이브 생성` 등)을 그대로 골라도 자동으로 풀려 같은 흐름으로 들어갑니다.
+3. **1단계 자동 선별(무료·브라우저 안)**: 사진을 새로 불러오면 업로드하는 동안 사진마다 dHash(8×8)·선명도(라플라시안 분산)·노출·화면 비율을 계산하고, **선별 결과 시트를 자동으로 열어** `채택됨 N장` / `제외된 후보 M장`을 확인한 뒤 **`매거진 보기`**로 들어갑니다.
    - 같은 구도·비슷한 시각의 **중복 그룹**(예: 연사 3~5장)을 묶어 가장 선명한 대표 컷만 채택,
    - `흔들림`, `어두움/과노출`, `스크린샷 의심` 컷을 자동 제외하고,
    - **목표 장수**(`15장 · 24장 · 36장 · 전체`, 직접 입력)에 맞춰 날짜·시간대(오전/오후/저녁)·장소별로 균형 있게 고릅니다.
-   - 상단 `선별`에서 **선별 결과 시트**(`채택됨 N장` / `제외된 후보 M장` 탭, 제외 이유 배지, 한 번에 `되살리기`/`빼기`, `같은 구도 3장 비교`로 다른 컷 교체)를 엽니다.
+   - 상단 헤더의 `선별` 버튼은 없앴고(v3), 이미 만든 매거진을 다시 고르고 싶을 때는 **목차(CONTENTS) 페이지 아래의 `사진 관리 · N장 →`** 또는 **여행 목록 시트의 `사진 관리 · 선별 다시 고르기`**로 선별 결과 시트를 엽니다.
    - 시트의 **기간(시작일~종료일) · 지역(지도 범위 클러스터 / 도시·장소 키워드)** 필터로 여행 기간·지역 사진만 남길 수 있습니다.
 4. **2단계 Gemini AI 편집장(선택)**: 선별 시트에서 Gemini API 키(`AIza…` 또는 `AQ.…` 형식, 이 기기의 localStorage에만 저장)를 넣고 `✨ AI 편집장으로 베스트 고르기`를 누르면
    - 1단계 후보(최대 45장)의 360px 썸네일과 촬영 시각·GPS를 Gemini에 보내 **표지 1장 · 베스트 N장 · 여행 제목/부제 · 날짜별 소제목 · 사진별 한 줄 캡션**을 JSON으로 받아 자동 적용합니다.
@@ -45,8 +54,8 @@
 ```
 index.html                 앱 셸
 styles.css                 화면 스타일 + @media print (A4 매거진)
-app.js                     모든 기능 (vanilla JS: 분석·선별·AI 편집장·ZIP 해제 포함)
-sw.js                      오프라인 앱 셸 캐시 (voyage-shell-v3)
+app.js                     모든 기능 (vanilla JS: 분석·선별·AI 편집장·ZIP 해제·GitHub 사진함 포함)
+sw.js                      오프라인 앱 셸 캐시 (voyage-shell-v4)
 manifest.webmanifest       PWA 매니페스트
 icons/                     icon.svg · icon-32/180/192/512.png
 vendor/                    leaflet.js · leaflet.css · exifr.full.umd.js · jszip.min.js (로컬 번들)
@@ -60,4 +69,5 @@ assets/sample/             샘플 여행 사진 8장 (WebP)
 - 지도 타일 © OpenStreetMap contributors, 지도 라이브러리 Leaflet (BSD-2-Clause).
 - EXIF 파싱 exifr (MIT), ZIP 해제 JSZip (MIT).
 - 글꼴: Cormorant Garamond, Gowun Batang (SIL Open Font License 1.1). 한자(Hanzi/Hanja)는 기기에 있는 CJK 글꼴을 `unicode-range`로만 골라 씁니다(iPhone: Songti SC / PingFang SC).
-- Gemini API는 사용자가 자기 키를 넣었을 때만 호출하며, 키는 이 브라우저의 localStorage에만 저장합니다.
+- Gemini API와 GitHub API는 사용자가 자기 키/토큰을 넣었을 때만 호출합니다. 둘 다 이 브라우저의 localStorage에만 저장하며, GitHub 토큰은 화면에 끝 4자리만 표시하고 `토큰 지우기`로 언제든 삭제합니다. 토큰은 코드·저장소·URL에 넣지 않습니다.
+- GitHub 사진함 기본 저장소는 비공개 `cc1825/travel-photos` 이며, 이 앱(`cc1825/travel-magazine`)은 공개 저장소입니다.
