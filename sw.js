@@ -1,5 +1,5 @@
 /* Voyage · 여행 매거진 — offline app-shell cache */
-const CACHE = 'voyage-shell-v2';
+const CACHE = 'voyage-shell-v3';
 const SHELL = [
   './',
   './index.html',
@@ -9,6 +9,7 @@ const SHELL = [
   './vendor/leaflet.js',
   './vendor/leaflet.css',
   './vendor/exifr.full.umd.js',
+  './vendor/jszip.min.js',
   './assets/fonts/fonts.css',
   './assets/fonts/cormorant-500-latin.woff2',
   './assets/fonts/cormorant-500-latin-ext.woff2',

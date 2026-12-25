@@ -30,6 +30,9 @@
       </button>
       <div class="topbar-center" id="topChapter" aria-live="polite">VOL. 01 · TRAVEL JOURNAL</div>
       <div class="topbar-actions">
+        <button id="btnCuration" class="btn-ghost" type="button" title="선별 · 큐레이션">
+          <span class="lbl-long">선별 · 큐레이션</span><span class="lbl-short">선별</span>
+        </button>
         <button id="btnAddPhotos" class="btn-ghost" type="button" title="사진 올리기">
           <span class="plus" aria-hidden="true">＋</span><span class="lbl-long">사진 올리기</span><span class="lbl-short">사진</span>
         </button>
@@ -76,6 +79,87 @@
     </div>
   </div>
 
+  <!-- 사진 가져오기 모달 (사진첩에서 바로 고르기) -->
+  <div class="sheet-backdrop" id="uploadSheet" hidden>
+    <div class="sheet upload-sheet" role="dialog" aria-modal="true" aria-label="사진 가져오기">
+      <button class="sheet-close" data-close="uploadSheet" type="button" aria-label="닫기">×</button>
+      <p class="kicker">IMPORT</p>
+      <h2 class="up-title serif">사진첩에서 한꺼번에</h2>
+      <p class="up-lead">사진을 하나씩 고를 필요 없어요. 300장까지 그대로 부어 넣으면 《Voyage》가 알아서 <b>기간·장소 필터 → 중복·흔들림 제거 → 베스트 N장</b>을 골라 드려요.</p>
+      <div class="up-actions">
+        <button class="up-primary" id="upPick" type="button"><span aria-hidden="true">📷</span> 사진첩에서 한꺼번에 고르기</button>
+        <button class="up-secondary" id="upPickZip" type="button">파일 / ZIP으로 올리기</button>
+      </div>
+      <div class="photo-tips" id="photoTips">
+        <ol class="pt-steps">
+          <li><b>1</b><span>열린 아이폰 사진첩 검색창에 <code>2026년 12월</code>, <code>1월 17일</code> 같은 날짜나 <code>홍콩</code>, <code>디즈니</code> 같은 장소를 입력</span></li>
+          <li><b>2</b><span>날짜별 묶음에서 여러 장을 <b>손가락으로 쭉 드래그 선택</b> → <code>추가</code></span></li>
+          <li><b>3</b><span>100~300장을 그대로 올리면 기간·지역 필터로 추리고, 중복·흔들림을 걸러 베스트 N장을 골라요</span></li>
+        </ol>
+      </div>
+      <details class="up-more" id="shortcutGuide">
+        <summary>더 자동화하려면 · 단축어로 구글 드라이브/공유 앨범에 모으기</summary>
+        <p>단축어 앱에서 <code>사진 찾기</code>(촬영 날짜 = 여행 기간) → <code>아카이브 생성</code>(ZIP) → <code>파일에 저장</code>으로 모아 둔 <code>.zip</code>을 위 <code>파일 / ZIP으로 올리기</code>로 고르면 자동으로 풀려요. 사진을 공유 앨범이나 구글 드라이브에 모아 다른 기기에서 내려받아 올려도 똑같이 동작해요.</p>
+      </details>
+      <p class="up-note">사진은 이 브라우저 안에서만 처리돼요 · 어디로도 전송되지 않아요</p>
+    </div>
+  </div>
+
+  <!-- 선별 결과(큐레이션) 시트 -->
+  <div class="sheet-backdrop" id="curationSheet" hidden>
+    <div class="sheet curation-sheet" role="dialog" aria-modal="true" aria-label="선별 결과">
+      <button class="sheet-close" data-close="curationSheet" type="button" aria-label="닫기">×</button>
+      <div class="cur-head">
+        <p class="kicker">CURATION</p>
+        <h2 class="cur-title serif">선별 결과</h2>
+        <p class="cur-summary" id="curSummary">—</p>
+      </div>
+      <div class="cur-target" role="group" aria-label="목표 장수">
+        <span class="cur-label">목표 장수</span>
+        <button class="cur-chip" type="button" data-target="15">15장</button>
+        <button class="cur-chip" type="button" data-target="24">24장</button>
+        <button class="cur-chip" type="button" data-target="36">36장</button>
+        <button class="cur-chip" type="button" data-target="0">전체</button>
+        <label class="cur-custom"><span>직접</span><input id="curTargetCustom" type="number" min="1" max="999" inputmode="numeric" placeholder="—"><span>장</span></label>
+      </div>
+      <div class="cur-filter">
+        <div class="cur-filter-row">
+          <span class="cur-label">기간</span>
+          <input type="date" id="curFrom" aria-label="시작일"><span class="cur-tilde">–</span><input type="date" id="curTo" aria-label="종료일">
+        </div>
+        <div class="cur-filter-row">
+          <span class="cur-label">지역</span>
+          <select id="curRegion" aria-label="지역(지도 범위)"><option value="">전체 지역</option></select>
+          <input type="text" id="curKeyword" placeholder="도시·장소 키워드 (예: 상하이, 上海)" aria-label="도시·장소 키워드" autocomplete="off">
+        </div>
+      </div>
+      <div class="cur-ai" id="curAi">
+        <div class="cur-ai-row">
+          <button class="ai-run" id="aiRun" type="button">✨ AI 편집장으로 베스트 고르기</button>
+          <button class="chip-btn" id="aiKeyOpen" type="button">🔑 Gemini 키 입력</button>
+          <span class="ai-state" id="aiState" hidden></span>
+        </div>
+        <p class="ai-hint" id="aiHint">Gemini API 키를 넣으면 AI 편집장이 <b>표지 1장 · 베스트 컷 · 여행 제목 · 날짜별 소제목 · 사진별 한 줄 캡션</b>까지 골라 줘요. 키가 없어도 무료 1단계 선별은 그대로 동작해요.</p>
+        <div class="ai-key-panel" id="aiKeyPanel" hidden>
+          <label class="field"><span>Gemini API 키 (이 기기에만 저장)</span><input id="aiKeyInput" type="password" autocomplete="off" spellcheck="false" placeholder="AIza… 또는 AQ.…"></label>
+          <label class="field"><span>모델</span><input id="aiModelInput" type="text" autocomplete="off" spellcheck="false" placeholder="gemini-3.5-flash-lite"></label>
+          <div class="ai-key-actions">
+            <button class="chip-btn primary" id="aiKeySave" type="button">키 저장</button>
+            <button class="chip-btn" id="aiKeyTest" type="button">연결 확인</button>
+            <button class="chip-btn danger" id="aiKeyClear" type="button">키 지우기</button>
+          </div>
+        </div>
+        <p class="ai-note" id="aiNote" role="status" aria-live="polite"></p>
+      </div>
+      <div class="cur-tabs" role="tablist">
+        <button class="cur-tab active" id="curTabKeep" data-tab="keep" type="button" role="tab" aria-selected="true">채택됨 <b id="curKeepN">0</b>장</button>
+        <button class="cur-tab" id="curTabOut" data-tab="out" type="button" role="tab" aria-selected="false">제외된 후보 <b id="curOutN">0</b>장</button>
+      </div>
+      <div class="cur-body" id="curBody"></div>
+      <div class="cur-foot"><button class="cur-done" id="curDone" type="button">매거진 보기</button></div>
+    </div>
+  </div>
+
   <!-- 여행 목록 시트 -->
   <div class="sheet-backdrop" id="librarySheet" hidden>
     <div class="sheet library-sheet" role="dialog" aria-modal="true" aria-label="내 여행들">
@@ -112,10 +196,12 @@
   <div id="printRoot" aria-hidden="true"></div>
 
   <input type="file" id="fileInput" accept="image/*" multiple hidden>
+  <input type="file" id="zipInput" accept=".zip,application/zip" hidden>
   <input type="file" id="jsonInput" accept="application/json,.json" hidden>
 
   <script src="vendor/leaflet.js"></script>
   <script src="vendor/exifr.full.umd.js"></script>
+  <script src="vendor/jszip.min.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

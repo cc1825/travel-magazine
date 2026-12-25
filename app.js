@@ -24,7 +24,7 @@
       {
         id: 's-day1', date: '2026-12-19',
         title: 'Exotic lights along the Bund',
-        note: '해 질 무렵 외滩에 도착해 노을이 식어가는 하늘을 천천히 걸었어요. 골목 안 작은 카페에서 손을 녹이고, 예원의 등불이 켜질 때쯤 돌아왔습니다.',
+        note: '해 질 무렵 外滩에 도착해 노을이 식어가는 하늘을 천천히 걸었어요. 골목 안 작은 카페에서 손을 녹이고, 예원의 등불이 켜질 때쯤 돌아왔습니다.',
         photos: ['s-bund', 's-cafe', 's-yuyuan']
       },
       {
@@ -68,8 +68,10 @@
   const psPrev = $('#psPrev'), psNext = $('#psNext'), psHero = $('#psHero'), psCover = $('#psCover'), psDelete = $('#psDelete');
   const libList = $('#libList');
   const dropOverlay = $('#dropOverlay'), busy = $('#busy'), busyText = $('#busyText'), busyBar = $('#busyBar'), toastEl = $('#toast');
-  const fileInput = $('#fileInput'), jsonInput = $('#jsonInput');
+  const fileInput = $('#fileInput'), jsonInput = $('#jsonInput'), zipInput = $('#zipInput');
   const printRoot = $('#printRoot');
+  const uploadSheet = $('#uploadSheet'), curationSheet = $('#curationSheet');
+  const btnCuration = $('#btnCuration');
   const mqDesktop = window.matchMedia('(min-width: 900px)');
 
   const WD_EN = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
@@ -116,10 +118,28 @@
   function displayPeriod(trip) { return trip.periodAuto ? computePeriod(trip.days) : (trip.period || ''); }
   function isPortrait(p) { return !!(p && p.w && p.h && p.h > p.w * 1.05); }
   function chunk(arr, size) { const out = []; for (let i = 0; i < arr.length; i += size) out.push(arr.slice(i, i + size)); return out; }
+  function isKeptPhoto(p) { return !!p && !(p.cur && p.cur.st === 'out'); }
+  function keptPids(day) {
+    return (day.photos || []).filter(function (id) { return isKeptPhoto(state.photos.get(id)); });
+  }
+  function tripPhotos(trip) {
+    const out = [];
+    ((trip && trip.days) || []).forEach(function (d) {
+      (d.photos || []).forEach(function (id) { const p = state.photos.get(id); if (p) out.push(p); });
+    });
+    return out;
+  }
+  function keptCount(trip) {
+    let n = 0;
+    ((trip && trip.days) || []).forEach(function (d) {
+      (d.photos || []).forEach(function (id) { if (isKeptPhoto(state.photos.get(id))) n += 1; });
+    });
+    return n;
+  }
   function tripStats(trip) {
     const photos = [];
     trip.days.forEach(function (d) {
-      d.photos.forEach(function (id) { const p = state.photos.get(id); if (p) photos.push(p); });
+      d.photos.forEach(function (id) { const p = state.photos.get(id); if (p && isKeptPhoto(p)) photos.push(p); });
     });
     const places = new Set(photos.map(function (p) { return (p.place || '').trim(); }).filter(Boolean));
     const gpsCount = photos.filter(function (p) { return p.lat != null && p.lng != null; }).length;
@@ -187,6 +207,18 @@
   function dbDel(store, key) { return idbTx(store, 'readwrite', function (os) { return os.delete(key); }); }
   function dbAll(store) { return idbTx(store, 'readonly', function (os) { return os.getAll(); }); }
   function dbByTrip(tripId) { return idbTx('photos', 'readonly', function (os) { return os.index('tripId').getAll(tripId); }); }
+  function dbPutMany(store, items) {
+    return new Promise(function (resolve, reject) {
+      if (!db) { reject(new Error('no db')); return; }
+      if (!items.length) { resolve(); return; }
+      const t = db.transaction(store, 'readwrite');
+      const os = t.objectStore(store);
+      items.forEach(function (it) { os.put(it); });
+      t.oncomplete = function () { resolve(); };
+      t.onerror = function () { reject(t.error); };
+      t.onabort = function () { reject(t.error || new Error('aborted')); };
+    });
+  }
 
   function photoSrc(p) {
     if (!p) return '';
@@ -211,10 +243,12 @@
       await dbPut('trips', copy);
       const ids = Array.from(dirtyPhotos);
       dirtyPhotos.clear();
+      const dirty = [];
       for (const id of ids) {
         const p = state.photos.get(id);
-        if (p) await dbPut('photos', p);
+        if (p) dirty.push(p);
       }
+      if (dirty.length) await dbPutMany('photos', dirty);
       const ix = state.trips.findIndex(function (t) { return t.id === copy.id; });
       if (ix >= 0) state.trips[ix] = copy; else state.trips.push(copy);
     } catch (e) { console.warn('[save] failed', e); }
@@ -273,7 +307,7 @@
       { kind: 'overview', pages: ['overview'] }
     ];
     trip.days.forEach(function (day, di) {
-      const pids = day.photos.slice();
+      const pids = keptPids(day);
       const heroId = pids[0] || null;
       const rest = pids.slice(1);
       if (rest.length <= 4) {
@@ -292,7 +326,7 @@
     state.photoNav = new Map();
     let n = 0;
     state.trip.days.forEach(function (day) {
-      day.photos.forEach(function (pid) { n += 1; state.photoNo.set(pid, n); });
+      keptPids(day).forEach(function (pid) { n += 1; state.photoNo.set(pid, n); });
     });
     state.views.forEach(function (v, vi) {
       if (v.kind === 'cover') {
@@ -355,7 +389,7 @@
   }
 
   function placesPreview(day) {
-    const photos = day.photos.map(function (id) { return state.photos.get(id); }).filter(Boolean);
+    const photos = keptPids(day).map(function (id) { return state.photos.get(id); }).filter(Boolean);
     const seen = {};
     const list = [];
     photos.forEach(function (p) {
@@ -445,7 +479,7 @@
       (rest.length ?
         '<div class="gal-grid layout-' + layout + '">' + rest.map(function (p) { return galleryCardHTML(p, polaroid); }).join('') + '</div>'
         : '<div class="gal-grid layout-empty"><span class="gal-empty">사진을 더 올리면 이 페이지에 나란히 놓여요</span></div>') +
-      '<footer class="page-foot"><span>DAY ' + pad2(view.day + 1) + ' — ' + dateShort(day.date) + '</span><span>' + day.photos.length + ' PHOTO' + (day.photos.length === 1 ? '' : 'S') + '</span></footer>' +
+      '<footer class="page-foot"><span>DAY ' + pad2(view.day + 1) + ' — ' + dateShort(day.date) + '</span><span>' + keptPids(day).length + ' PHOTO' + (keptPids(day).length === 1 ? '' : 'S') + '</span></footer>' +
     '</article>';
 
     return '<section class="view view-day" data-view="' + vi + '" data-kind="day" data-day="' + view.day + '">' + opener + gallery + '</section>';
@@ -458,7 +492,7 @@
       '<article class="page wide day-cont" data-page="cont" data-day="' + view.day + '">' +
         '<div class="cont-label"><span class="day-pill">DAY ' + pad2(view.day + 1) + '</span><span class="opener-date">' + dateEditorial(day.date) + ' · CONTINUED</span></div>' +
         '<div class="gal-grid layout-4 cont-grid">' + photos.map(function (p) { return galleryCardHTML(p, false); }).join('') + '</div>' +
-        '<footer class="page-foot"><span>DAY ' + pad2(view.day + 1) + ' — ' + dateShort(day.date) + '</span><span>' + day.photos.length + ' PHOTOS</span></footer>' +
+        '<footer class="page-foot"><span>DAY ' + pad2(view.day + 1) + ' — ' + dateShort(day.date) + '</span><span>' + keptPids(day).length + ' PHOTOS</span></footer>' +
       '</article>' +
     '</section>';
   }
@@ -492,7 +526,7 @@
     const list = [];
     if (!state.trip) return list;
     state.trip.days.forEach(function (day) {
-      day.photos.forEach(function (pid) {
+      keptPids(day).forEach(function (pid) {
         const p = state.photos.get(pid);
         if (p && p.lat != null && p.lng != null && isFinite(p.lat) && isFinite(p.lng)) list.push(p);
       });
@@ -1002,10 +1036,549 @@
     ctx.drawImage(source, 0, 0, w, h);
     if (revoke) { try { URL.revokeObjectURL(revoke); } catch (e) {} }
     if (source && source.close) { try { source.close(); } catch (e) {} }
+    const an = analyzeCanvas(canvas, w, h);
     const blob = await new Promise(function (resolve, reject) {
       canvas.toBlob(function (b) { if (b) resolve(b); else reject(new Error('toBlob failed')); }, 'image/jpeg', quality);
     });
-    return { blob: blob, w: w, h: h };
+    return { blob: blob, w: w, h: h, an: an };
+  }
+
+  /* ------------------------------------------------------------------------
+     11-b. 이미지 경량 분석 (dHash · 선명도 · 노출 · 스크린샷 의심)
+     ------------------------------------------------------------------------ */
+  const CUR_DEFAULT_TARGET = 24;
+  const CUR_BLUR = 1500;
+  const REASON_LABEL = { dup: '중복', blur: '흔들림', exp: '어두움/과노출', shot: '스크린샷 의심', quota: '정원 초과', date: '기간 밖', place: '지역 밖', manual: '내가 뺸' };
+  function nextFrame() {
+    return new Promise(function (resolve) {
+      if (window.requestAnimationFrame) window.requestAnimationFrame(function () { setTimeout(resolve, 0); });
+      else setTimeout(resolve, 0);
+    });
+  }
+  /** 캠버스 → { hash(64bit dHash hex), sharp(라플라시안 분산), bright(평균 0~255), dark/over(비율), ratio(w/h) } */
+  function analyzeCanvas(canvas, w, h) {
+    let hash = '0000000000000000';
+    let sharp = 0, bright = 128, dark = 0, over = 0;
+    try {
+      const hc = document.createElement('canvas'); hc.width = 9; hc.height = 8;
+      const hx = hc.getContext('2d', { willReadFrequently: true });
+      hx.drawImage(canvas, 0, 0, 9, 8);
+      const hd = hx.getImageData(0, 0, 9, 8).data;
+      let bits = '';
+      for (let y = 0; y < 8; y += 1) {
+        for (let x = 0; x < 8; x += 1) {
+          const i1 = (y * 9 + x) * 4, i2 = i1 + 4;
+          const l1 = 0.299 * hd[i1] + 0.587 * hd[i1 + 1] + 0.114 * hd[i1 + 2];
+          const l2 = 0.299 * hd[i2] + 0.587 * hd[i2 + 1] + 0.114 * hd[i2 + 2];
+          bits += l1 > l2 ? '1' : '0';
+        }
+      }
+      hash = '';
+      for (let i = 0; i < 64; i += 4) hash += parseInt(bits.slice(i, i + 4), 2).toString(16);
+      const aw = 96, ah = Math.max(16, Math.round(96 * h / Math.max(1, w)));
+      const ac = document.createElement('canvas'); ac.width = aw; ac.height = ah;
+      const ax = ac.getContext('2d', { willReadFrequently: true });
+      ax.drawImage(canvas, 0, 0, aw, ah);
+      const ad = ax.getImageData(0, 0, aw, ah).data;
+      const gray = new Float32Array(aw * ah);
+      let sum = 0, dk = 0, ov = 0;
+      for (let i = 0; i < aw * ah; i += 1) {
+        const j = i * 4;
+        const y = 0.299 * ad[j] + 0.587 * ad[j + 1] + 0.114 * ad[j + 2];
+        gray[i] = y; sum += y;
+        if (y < 28) dk += 1;
+        if (y > 238) ov += 1;
+      }
+      let ls = 0, lq = 0, ln = 0;
+      for (let yy = 1; yy < ah - 1; yy += 1) {
+        for (let xx = 1; xx < aw - 1; xx += 1) {
+          const i = yy * aw + xx;
+          const lap = 4 * gray[i] - gray[i - 1] - gray[i + 1] - gray[i - aw] - gray[i + aw];
+          ls += lap; lq += lap * lap; ln += 1;
+        }
+      }
+      const meanL = ln ? ls / ln : 0;
+      sharp = ln ? Math.max(0, lq / ln - meanL * meanL) : 0;
+      const n = aw * ah;
+      bright = sum / n; dark = dk / n; over = ov / n;
+    } catch (e) { /* canvas taint 등 — 기본값 유지 */ }
+    return {
+      hash: hash, sharp: Math.round(sharp), bright: Math.round(bright),
+      dark: Math.round(dark * 1000) / 1000, over: Math.round(over * 1000) / 1000,
+      ratio: Math.round((w / Math.max(1, h)) * 1000) / 1000
+    };
+  }
+  async function analyzePhoto(p) {
+    if (p.an) return p.an;
+    try {
+      const img = await loadImageEl(photoSrc(p));
+      const iw = img.naturalWidth || p.w || 1, ih = img.naturalHeight || p.h || 1;
+      const scale = Math.min(1, 1200 / Math.max(iw, ih));
+      const cw = Math.max(1, Math.round(iw * scale)), ch = Math.max(1, Math.round(ih * scale));
+      const c = document.createElement('canvas'); c.width = cw; c.height = ch;
+      c.getContext('2d').drawImage(img, 0, 0, cw, ch);
+      p.an = analyzeCanvas(c, cw, ch);
+      markDirtyPhoto(p);
+    } catch (e) {
+      p.an = { hash: '0000000000000000', sharp: 0, bright: 128, dark: 0, over: 0, ratio: (p.w && p.h) ? Math.round((p.w / p.h) * 1000) / 1000 : 1.33 };
+    }
+    return p.an;
+  }
+  async function ensureAnalysis(list) {
+    for (const p of list) {
+      if (!p.an) await analyzePhoto(p);
+    }
+  }
+  function qualityFlags(p) {
+    const a = p.an || {};
+    const ratio = a.ratio != null ? a.ratio : ((p.w && p.h) ? p.w / p.h : 1.33);
+    return {
+      shot: ratio < 0.55 || ratio > 2.05 || /screenshot|스크린샷|截屏|屏幕快照|screen[ _-]?shot/i.test(p.name || ''),
+      exp: a.bright != null && (a.bright < 55 || a.bright > 212 || a.dark > 0.6 || a.over > 0.55),
+      blur: a.sharp != null && a.sharp < CUR_BLUR
+    };
+  }
+  function photoScore(p) {
+    const a = p.an || {};
+    if (a.bright == null) return 0;
+    const sharpPart = Math.sqrt(Math.max(0, a.sharp || 0)) * 2.2;
+    const expPart = Math.max(0, 1 - Math.abs(a.bright - 128) / 128) * 60;
+    return sharpPart + expPart - (a.dark || 0) * 150 - (a.over || 0) * 150;
+  }
+  function hammingHex(a, b) {
+    if (!a || !b || a.length !== b.length) return 99;
+    let d = 0;
+    for (let i = 0; i < a.length; i += 1) {
+      let x = parseInt(a[i], 16) ^ parseInt(b[i], 16);
+      if (!isFinite(x)) return 99;
+      while (x) { d += x & 1; x >>= 1; }
+    }
+    return d;
+  }
+  function photoTime(p) {
+    const t = Date.parse(p.takenAt || '');
+    if (isFinite(t)) return t;
+    return parseDateStr(p.date).getTime();
+  }
+  function photoHour(p) {
+    const t = Date.parse(p.takenAt || '');
+    if (isFinite(t)) return new Date(t).getHours();
+    return 12;
+  }
+  function timeSlot(p) { const h = photoHour(p); return h < 12 ? 0 : (h < 18 ? 1 : 2); }
+  function placeKey(p) {
+    if (p.lat != null && p.lng != null) return Math.round(p.lat / 0.02) + '_' + Math.round(p.lng / 0.02);
+    return String(p.place || 'x').trim().toLowerCase();
+  }
+
+  /* ------------------------------------------------------------------------
+     11-c. 1단계 무료 큐레이션 (중복 묶음 · 저품질 제외 · 목표 장수 균형 배분)
+     ------------------------------------------------------------------------ */
+  function curOf(trip) {
+    if (!trip.curation) trip.curation = { target: CUR_DEFAULT_TARGET, filters: { from: '', to: '', region: null, keyword: '' }, source: 'auto', updatedAt: 0 };
+    if (!trip.curation.filters) trip.curation.filters = { from: '', to: '', region: null, keyword: '' };
+    return trip.curation;
+  }
+  function clearLocks(trip) {
+    tripPhotos(trip).forEach(function (p) { p.lock = null; p.lockReason = null; p.lockGroup = null; });
+  }
+  function buildDupGroups(photos) {
+    const n = photos.length;
+    const parent = photos.map(function (_, i) { return i; });
+    function find(i) { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; }
+    function union(a, b) { const ra = find(a), rb = find(b); if (ra !== rb) parent[rb] = ra; }
+    for (let i = 0; i < n; i += 1) {
+      const hi = photos[i].an && photos[i].an.hash;
+      if (!hi) continue;
+      for (let j = i + 1; j < n; j += 1) {
+        const hj = photos[j].an && photos[j].an.hash;
+        if (!hj) continue;
+        const h = hammingHex(hi, hj);
+        const dt = Math.abs(photoTime(photos[i]) - photoTime(photos[j]));
+        if ((h <= 10 && dt <= 120000) || h <= 5) union(i, j);
+      }
+    }
+    const buckets = new Map();
+    photos.forEach(function (p, i) {
+      const r = find(i);
+      if (!buckets.has(r)) buckets.set(r, []);
+      buckets.get(r).push(p.id);
+    });
+    const dupOf = new Map();
+    const groups = new Map();
+    let gi = 0;
+    buckets.forEach(function (pids) {
+      if (pids.length < 2) return;
+      gi += 1;
+      const gid = 'g' + gi;
+      groups.set(gid, pids);
+      pids.forEach(function (id) { dupOf.set(id, gid); });
+    });
+    return { dupOf: dupOf, groups: groups };
+  }
+  function pickBalanced(list, target) {
+    const buckets = new Map();
+    list.forEach(function (p) {
+      const key = String(p.date || '?') + '|' + timeSlot(p);
+      if (!buckets.has(key)) buckets.set(key, []);
+      buckets.get(key).push(p);
+    });
+    const keys = Array.from(buckets.keys()).sort();
+    const queues = keys.map(function (k) {
+      const items = buckets.get(k).slice().sort(function (a, b) { return photoScore(b) - photoScore(a); });
+      const byPlace = new Map();
+      items.forEach(function (p) {
+        const pk = placeKey(p);
+        if (!byPlace.has(pk)) byPlace.set(pk, []);
+        byPlace.get(pk).push(p);
+      });
+      const pkeys = Array.from(byPlace.keys()).sort(function (a, b) { return photoScore(byPlace.get(b)[0]) - photoScore(byPlace.get(a)[0]); });
+      const q = [];
+      let more = true;
+      while (more) {
+        more = false;
+        for (const pk of pkeys) {
+          const arr = byPlace.get(pk);
+          if (arr.length) { q.push(arr.shift()); more = true; }
+        }
+      }
+      return q;
+    });
+    const out = [];
+    let guard = 0;
+    while (out.length < target && guard < 100000) {
+      guard += 1;
+      let added = false;
+      for (const q of queues) {
+        if (q.length) { out.push(q.shift()); added = true; }
+        if (out.length >= target) break;
+      }
+      if (!added) break;
+    }
+    return out;
+  }
+  function ensureCoverKept(trip) {
+    const cur = trip.coverPhotoId ? state.photos.get(trip.coverPhotoId) : null;
+    if (cur && isKeptPhoto(cur)) return;
+    const kept = tripPhotos(trip).filter(isKeptPhoto);
+    const land = kept.filter(function (p) { return (p.w || 1) >= (p.h || 1); }).sort(function (a, b) { return photoScore(b) - photoScore(a); });
+    const pick = land[0] || kept.slice().sort(function (a, b) { return photoScore(b) - photoScore(a); })[0];
+    trip.coverPhotoId = pick ? pick.id : null;
+  }
+  function curationSummary(trip) {
+    const photos = tripPhotos(trip);
+    const out = photos.filter(function (p) { return p.cur && p.cur.st === 'out'; });
+    const byReason = {};
+    out.forEach(function (p) { const r = p.cur.reason || 'manual'; byReason[r] = (byReason[r] || 0) + 1; });
+    return { total: photos.length, kept: photos.length - out.length, out: out.length, byReason: byReason, target: curOf(trip).target, source: curOf(trip).source };
+  }
+  async function applyCuration(opts) {
+    opts = opts || {};
+    const trip = state.trip;
+    if (!trip) return null;
+    const cur = curOf(trip);
+    if (opts.target != null) {
+      cur.target = Math.max(0, Math.min(999, Number(opts.target) || 0));
+      clearLocks(trip);
+    }
+    if (opts.clearLocks) clearLocks(trip);
+    if (opts.source) cur.source = opts.source;
+    const all = tripPhotos(trip);
+    await ensureAnalysis(all);
+    const filt = cur.filters || {};
+    const keyword = (filt.keyword || '').trim().toLowerCase();
+    const outReason = new Map();
+    const groupOf = new Map();
+    const inScope = [];
+    all.forEach(function (p) {
+      let fr = '';
+      if (filt.from && p.date < filt.from) fr = 'date';
+      else if (filt.to && p.date > filt.to) fr = 'date';
+      else if (keyword) {
+        const hay = ((p.place || '') + ' ' + (p.name || '')).toLowerCase();
+        if (hay.indexOf(keyword) < 0) fr = 'place';
+      } else if (filt.region) {
+        const r = filt.region;
+        if (p.lat == null || p.lng == null || Math.abs(p.lat - r.lat) > r.r || Math.abs(p.lng - r.lng) > r.r) fr = 'place';
+      }
+      if (fr) outReason.set(p.id, fr); else inScope.push(p);
+    });
+    const dup = buildDupGroups(inScope);
+    const byId = new Map(all.map(function (p) { return [p.id, p]; }));
+    const candidates = [];
+    dup.groups.forEach(function (pids, gid) {
+      pids.forEach(function (id) { groupOf.set(id, gid); });
+      const members = pids.map(function (id) { return byId.get(id); }).filter(Boolean);
+      const flagCount = function (p) { const f = qualityFlags(p); return (f.shot ? 1 : 0) + (f.exp ? 1 : 0) + (f.blur ? 1 : 0); };
+      members.sort(function (a, b) { return (flagCount(a) - flagCount(b)) || (photoScore(b) - photoScore(a)); });
+      members.slice(1).forEach(function (m) { outReason.set(m.id, 'dup'); });
+      const lockedKeep = members.find(function (m) { return m.lock === 'keep'; });
+      candidates.push(lockedKeep || members[0]);
+    });
+    const inGroup = new Set();
+    dup.groups.forEach(function (pids) { pids.forEach(function (id) { inGroup.add(id); }); });
+    inScope.forEach(function (p) { if (!inGroup.has(p.id)) candidates.push(p); });
+    const alive = [];
+    candidates.forEach(function (p) {
+      const f = qualityFlags(p);
+      const lockedIn = p.lock === 'keep';
+      if (!lockedIn && f.shot) outReason.set(p.id, 'shot');
+      else if (!lockedIn && f.exp) outReason.set(p.id, 'exp');
+      else if (!lockedIn && f.blur) outReason.set(p.id, 'blur');
+      else alive.push(p);
+    });
+    const target = cur.target | 0;
+    let picked;
+    if (!target || alive.length <= target) picked = alive.slice();
+    else picked = pickBalanced(alive, target);
+    const pickedSet = new Set(picked.map(function (p) { return p.id; }));
+    alive.forEach(function (p) { if (!pickedSet.has(p.id)) outReason.set(p.id, 'quota'); });
+    all.forEach(function (p) {
+      const fr = outReason.get(p.id);
+      if (fr === 'date' || fr === 'place') return;
+      if (p.lock === 'keep') outReason.delete(p.id);
+      else if (p.lock === 'out') outReason.set(p.id, p.lockReason || 'manual');
+    });
+    all.forEach(function (p) {
+      const r = outReason.get(p.id);
+      p.cur = r ? { st: 'out', reason: r, group: groupOf.get(p.id) || p.lockGroup || null } : { st: 'keep', reason: '', group: groupOf.get(p.id) || null };
+      markDirtyPhoto(p);
+    });
+    ensureCoverKept(trip);
+    cur.updatedAt = Date.now();
+    await saveNow();
+    if (state.trip && state.trip.id === trip.id) {
+      renderBook();
+      if (!curationSheet.hidden) renderCurationSheet();
+    }
+    return curationSummary(trip);
+  }
+
+  /* ------------------------------------------------------------------------
+     11-d. Gemini API 키 모듈 — ml-repo/public/js/zh-reader.js 검증본 그대로 이식
+     (AQ. 새 형식·AIza… 예전 형식 모두 받음 · 키는 localStorage 에만 저장)
+     ------------------------------------------------------------------------ */
+  var GEMINI_LS = 'voyage.gemini.v1';
+  var GEMINI_DEFAULT_MODEL = 'gemini-3.5-flash-lite';
+  var GEMINI_API = 'https://generativelanguage.googleapis.com/v1beta/models/';
+  function readLS(key, fallback) { try { const raw = localStorage.getItem(key); return raw ? JSON.parse(raw) : fallback; } catch (e) { return fallback; } }
+  function writeLS(key, val) { try { if (val == null) localStorage.removeItem(key); else localStorage.setItem(key, JSON.stringify(val)); } catch (e) {} }
+  /** 이 기기에 저장해 둔 키를 그대로 돌려준다(복사하면서 붙은 앞뒤 공백만 떼어 낸다) */
+  function cleanKey(key) { return String(key == null ? '' : key).trim(); }
+  function geminiConfig() {
+    const cfg = readLS(GEMINI_LS, null) || {};
+    return { key: cleanKey(cfg.key), model: String(cfg.model || GEMINI_DEFAULT_MODEL) };
+  }
+  function geminiReady() { return Boolean(geminiConfig().key); }
+  /** 키 모양 검사 — 새 형식(AQ.…)과 예전 형식(AIza…)을 모두 받는다. 막는 것은 빈 키·가운데 공백·너무 짧은 키뿐. */
+  function geminiKeyProblem(key) {
+    const k = String(key == null ? '' : key).trim();
+    if (!k) return 'empty';
+    if (/\s/.test(k)) return 'space';
+    if (k.length < 8) return 'short';
+    return '';
+  }
+  function saveGeminiConfig(key, model) {
+    writeLS(GEMINI_LS, { key: cleanKey(key), model: String(model || GEMINI_DEFAULT_MODEL) });
+  }
+  function geminiError(err) {
+    const c = (err && err.code) || '';
+    if (c === 'no_key') return 'API 키가 없어요';
+    if (c === 'bad_key') {
+      const s = Number(err && err.status) || 0;
+      if (s === 404) return '모델 이름이 맞지 않아요 — 모델 칸을 확인해 주세요';
+      return 'API 키가 맞지 않아요 — 키를 다시 확인해 주세요';
+    }
+    if (c === 'rate') return '잠깐 사용량이 넘었어요 — 1분 뒤에 다시 해 주세요';
+    if (c === 'network') return 'Gemini에 연결하지 못했어요 — 인터넷을 확인해 주세요';
+    if (c === 'invalid_json') return 'Gemini 응답을 읽지 못했어요 — 한 번 더 눌러 주세요';
+    return 'Gemini가 응답하지 못했어요' + (err && err.status ? ' (HTTP ' + err.status + ')' : '');
+  }
+  function geminiJson(parts, opts) {
+    const cfg = geminiConfig();
+    if (!cfg.key) return Promise.reject({ code: 'no_key' });
+    const content = typeof parts === 'string' ? [{ text: parts }] : parts;
+    let ctl = null;
+    let timer = null;
+    try { ctl = window.AbortController ? new window.AbortController() : null; } catch (e) { ctl = null; }
+    if (ctl) timer = window.setTimeout(function () { try { ctl.abort(); } catch (e) {} }, (opts && opts.timeout) || 60000);
+    return window.fetch(GEMINI_API + encodeURIComponent(cfg.model || GEMINI_DEFAULT_MODEL) + ':generateContent', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': cfg.key },
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts: content }],
+        generationConfig: { responseMimeType: 'application/json', temperature: 0.2 }
+      }),
+      signal: ctl ? ctl.signal : undefined
+    }).then(function (res) {
+      if (timer) window.clearTimeout(timer);
+      if (!res.ok) {
+        return res.text().then(function (text) {
+          throw {
+            code: res.status === 429 ? 'rate' : (res.status >= 400 && res.status < 500 ? 'bad_key' : 'failed'),
+            status: res.status,
+            detail: String(text || '').slice(0, 200)
+          };
+        });
+      }
+      return res.json();
+    }).then(function (json) {
+      let text = '';
+      try { text = (json.candidates[0].content.parts || []).map(function (p) { return p.text || ''; }).join(''); } catch (e) { text = ''; }
+      try {
+        return JSON.parse(String(text).replace(/^\s*```(?:json)?\s*/i, '').replace(/\s*```\s*$/, ''));
+      } catch (e) { throw { code: 'invalid_json' }; }
+    }).catch(function (err) {
+      if (timer) window.clearTimeout(timer);
+      if (err && err.code) throw err;
+      throw { code: 'network', detail: String((err && err.message) || err) };
+    });
+  }
+
+  /* ------------------------------------------------------------------------
+     11-e. 2단계 Gemini AI 편집장
+     ------------------------------------------------------------------------ */
+  function regionClusters(photos) {
+    const map = new Map();
+    photos.forEach(function (p) {
+      if (p.lat == null || p.lng == null) return;
+      const key = (Math.round(p.lat * 2) / 2).toFixed(1) + ',' + (Math.round(p.lng * 2) / 2).toFixed(1);
+      if (!map.has(key)) map.set(key, []);
+      map.get(key).push(p);
+    });
+    const list = [];
+    map.forEach(function (members, key) {
+      let lat = 0, lng = 0, minLat = 90, maxLat = -90, minLng = 180, maxLng = -180, label = '';
+      members.forEach(function (p) {
+        lat += p.lat; lng += p.lng;
+        minLat = Math.min(minLat, p.lat); maxLat = Math.max(maxLat, p.lat);
+        minLng = Math.min(minLng, p.lng); maxLng = Math.max(maxLng, p.lng);
+        if (!label && p.place) label = String(p.place).split('·')[0].trim();
+      });
+      lat /= members.length; lng /= members.length;
+      const r = Math.max(0.18, Math.max(maxLat - lat, lat - minLat, maxLng - lng, lng - minLng) + 0.1);
+      list.push({
+        key: key, lat: lat, lng: lng, r: Math.round(r * 1000) / 1000, n: members.length,
+        label: label || (Math.abs(lat).toFixed(2) + '°' + (lat >= 0 ? 'N' : 'S') + ' ' + Math.abs(lng).toFixed(2) + '°' + (lng >= 0 ? 'E' : 'W'))
+      });
+    });
+    list.sort(function (a, b) { return b.n - a.n; });
+    return list;
+  }
+  function aiCandidates(trip) {
+    const pool = tripPhotos(trip).filter(function (p) { return p.cur && (p.cur.st === 'keep' || p.cur.reason === 'quota'); });
+    pool.sort(function (a, b) { return (photoTime(a) - photoTime(b)) || (photoScore(b) - photoScore(a)); });
+    if (pool.length <= 45) return pool;
+    const picked = pickBalanced(pool.slice().sort(function (a, b) { return photoScore(b) - photoScore(a); }), 45);
+    picked.sort(function (a, b) { return photoTime(a) - photoTime(b); });
+    return picked;
+  }
+  function voyageAiPrompt(target, n) {
+    return [
+      'You are the photo editor of a warm editorial travel magazine (Kinfolk / Cereal mood).',
+      'You will get ' + n + ' candidate travel photos. Before each image there is a text line:',
+      '"ID:<id> | <takenAt> | GPS <lat>,<lng> | <place>".',
+      'Choose the best ' + target + ' photos from the candidates and write short Korean copy.',
+      'Return ONLY a JSON object in exactly this shape:',
+      '{"title":"...","subtitle":"...","cover":"<id>","best":["<id>", ...], "dayTitles":{"YYYY-MM-DD":"..."},"captions":{"<id>":"..."}}',
+      'Rules:',
+      '- "best" must contain exactly ' + target + ' IDs taken ONLY from the candidate list, in magazine order. Mix landscapes, people, food and details; avoid near-identical shots; spread picks across days and places.',
+      '- "cover" is one ID from "best" (a wide landscape with calm space for a title).',
+      '- "title": 2-4 words, English or Korean, evocative, no quotes.',
+      '- "subtitle": one short evocative Korean line.',
+      '- "dayTitles": one short poetic Korean title per date (YYYY-MM-DD) that has photos.',
+      '- "captions": one short warm Korean sentence (no emoji, <= 45 characters) for EVERY id in "best".',
+      '- Never invent IDs. No markdown, no commentary.'
+    ].join('\n');
+  }
+  async function makeThumbPart(p, size) {
+    try {
+      const img = await loadImageEl(photoSrc(p));
+      const iw = img.naturalWidth || img.width || 1, ih = img.naturalHeight || img.height || 1;
+      const scale = Math.min(1, size / Math.max(iw, ih));
+      const w = Math.max(1, Math.round(iw * scale)), h = Math.max(1, Math.round(ih * scale));
+      const c = document.createElement('canvas'); c.width = w; c.height = h;
+      c.getContext('2d').drawImage(img, 0, 0, w, h);
+      const data = String(c.toDataURL('image/jpeg', 0.78)).split(',')[1] || '';
+      if (!data) return null;
+      return { inline_data: { mime_type: 'image/jpeg', data: data } };
+    } catch (e) { return null; }
+  }
+  async function applyAiResult(res, cands, target) {
+    if (!res || typeof res !== 'object') throw { code: 'invalid_json' };
+    const trip = state.trip;
+    const ids = new Set(cands.map(function (p) { return p.id; }));
+    let best = (Array.isArray(res.best) ? res.best : []).map(String).filter(function (id) { return ids.has(id); });
+    best = best.filter(function (id, i) { return best.indexOf(id) === i; });
+    if (!best.length) throw { code: 'invalid_json' };
+    if (best.length > target) best = best.slice(0, target);
+    const bestSet = new Set(best);
+    cands.forEach(function (p) {
+      p.lock = bestSet.has(p.id) ? 'keep' : 'out';
+      p.lockReason = bestSet.has(p.id) ? null : 'quota';
+    });
+    const cur = curOf(trip);
+    cur.source = 'ai';
+    if (res.title && String(res.title).trim()) trip.title = String(res.title).trim().slice(0, 80);
+    if (res.subtitle && String(res.subtitle).trim()) trip.subtitle = String(res.subtitle).trim().slice(0, 140);
+    if (res.dayTitles && typeof res.dayTitles === 'object') {
+      trip.days.forEach(function (d) {
+        const t = res.dayTitles[d.date];
+        if (t && String(t).trim()) d.title = String(t).trim().slice(0, 90);
+      });
+    }
+    if (res.captions && typeof res.captions === 'object') {
+      best.forEach(function (id) {
+        const c = res.captions[id];
+        const p = state.photos.get(id);
+        if (p && c && String(c).trim()) { p.caption = String(c).trim().slice(0, 140); markDirtyPhoto(p); }
+      });
+    }
+    const coverId = (res.cover && ids.has(String(res.cover)) && bestSet.has(String(res.cover))) ? String(res.cover) : best[0];
+    if (coverId) trip.coverPhotoId = coverId;
+    trip.ai = { at: Date.now(), model: geminiConfig().model, best: best.slice(), title: trip.title || '' };
+    await applyCuration({});
+    return { bestN: best.length, coverId: coverId };
+  }
+  let aiBusy = false;
+  async function runAiCuration() {
+    const trip = state.trip;
+    if (!trip || aiBusy) return;
+    if (!geminiReady()) {
+      $('#aiKeyPanel').hidden = false;
+      aiNote('Gemini API 키를 먼저 넣어 주세요 — 아래 키 입력에 붙여 넣으면 돼요.', true);
+      return;
+    }
+    const cur = curOf(trip);
+    const cands = aiCandidates(trip);
+    if (!cands.length) { aiNote('AI 편집장에게 보여 줄 후보가 없어요.', true); return; }
+    const target = cur.target > 0 ? Math.min(cur.target, cands.length) : Math.min(24, cands.length);
+    aiBusy = true;
+    const runBtn = $('#aiRun');
+    runBtn.disabled = true;
+    runBtn.textContent = '✨ AI 편집장이 사진을 보고 있어요…';
+    aiNote('후보 ' + cands.length + '장의 썸네일을 편집장에게 보내는 중…', false);
+    try {
+      const parts = [{ text: voyageAiPrompt(target, cands.length) }];
+      for (const p of cands) {
+        const gps = (p.lat != null && p.lng != null) ? ' | GPS ' + Number(p.lat).toFixed(4) + ',' + Number(p.lng).toFixed(4) : '';
+        parts.push({ text: 'ID:' + p.id + ' | ' + (p.takenAt || p.date || '') + gps + (p.place ? ' | ' + p.place : '') });
+        const img = await makeThumbPart(p, 360);
+        if (img) parts.push(img);
+      }
+      await nextFrame();
+      const res = await geminiJson(parts, { timeout: 120000 });
+      const applied = await applyAiResult(res, cands, target);
+      aiNote('✨ AI 편집장이 표지와 ' + applied.bestN + '장, 캡션을 골랐어요. 마음에 안 드는 컷은 여기서 바꿀 수 있어요.', false);
+      toast('✨ AI 편집장이 ' + applied.bestN + '장을 골랐어요');
+    } catch (err) {
+      aiNote('AI 편집장을 부르지 못했어요 — ' + geminiError(err) + '. 1단계 선별 결과는 그대로 유지돼요.', true);
+      toast('AI 편집장을 부르지 못했어요 — 1단계 선별 유지');
+    } finally {
+      aiBusy = false;
+      runBtn.disabled = false;
+      runBtn.textContent = '✨ AI 편집장으로 베스트 고르기';
+    }
   }
 
   function pickDefaultCover(trip) {
@@ -1029,7 +1602,8 @@
       const photo = {
         id: uid('p'), tripId: trip.id, blob: img.blob, url: null,
         date: date, takenAt: meta.taken.toISOString(), lat: meta.lat, lng: meta.lng,
-        caption: '', place: '', w: img.w, h: img.h, name: (file && file.name) || ''
+        caption: '', place: '', w: img.w, h: img.h, name: (file && file.name) || '',
+        an: item.an || (img && img.an) || null
       };
       added.push(photo); extra.set(photo.id, photo);
       let day = trip.days.find(function (d) { return d.date === date; });
@@ -1040,10 +1614,8 @@
     trip.days.forEach(function (day) { sortDayPhotos(day, extra); });
 
     const isCurrent = state.trip && state.trip.id === trip.id;
-    for (const photo of added) {
-      await dbPut('photos', photo);
-      if (isCurrent) state.photos.set(photo.id, photo);
-    }
+    if (isCurrent) added.forEach(function (photo) { state.photos.set(photo.id, photo); });
+    await dbPutMany('photos', added);
     if (!trip.coverPhotoId) {
       const all = [];
       trip.days.forEach(function (day) { day.photos.forEach(function (pid) { const p = extra.get(pid) || state.photos.get(pid); if (p) all.push(p); }); });
@@ -1066,42 +1638,116 @@
     return trip;
   }
 
+  /* ---- ZIP(아이폰 단축어 아카이브) 해제 + 이미지 파일 판별 ---- */
+  const IMG_EXT_RE = /\.(jpe?g|png|webp|heic|heif|gif|bmp|tiff?)$/i;
+  function isImageFile(f) { return !!f && ((f.type && f.type.indexOf('image/') === 0) || IMG_EXT_RE.test(f.name || '')); }
+  function isZipFile(f) { return !!f && (/\.zip$/i.test(f.name || '') || /zip/i.test(f.type || '')); }
+  function mimeFromName(name) {
+    const m = /\.([a-z0-9]+)$/i.exec(name || '');
+    const ext = m ? m[1].toLowerCase() : '';
+    return { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', heic: 'image/heic', heif: 'image/heif', gif: 'image/gif', bmp: 'image/bmp', tif: 'image/tiff', tiff: 'image/tiff' }[ext] || 'application/octet-stream';
+  }
+  async function unzipImages(file) {
+    if (!window.JSZip) throw new Error('no-jszip');
+    const zip = await window.JSZip.loadAsync(file);
+    const out = [];
+    const names = Object.keys(zip.files).sort();
+    for (const name of names) {
+      const entry = zip.files[name];
+      if (!entry || entry.dir) continue;
+      if (/(^|\/)__MACOSX\//.test(name)) continue;
+      if (/(^|\/)\._/.test(name)) continue;
+      if (/(^|\/)\./.test(name)) continue;
+      if (!IMG_EXT_RE.test(name)) continue;
+      try {
+        const blob = await entry.async('blob');
+        const base = name.split('/').pop();
+        const dt = entry.date instanceof Date ? entry.date.getTime() : Date.now();
+        let f;
+        try { f = new File([blob], base, { type: mimeFromName(base), lastModified: dt }); }
+        catch (e) { f = blob; try { Object.defineProperty(f, 'name', { value: base }); f.lastModified = dt; } catch (e2) {} }
+        out.push(f);
+      } catch (e) { console.warn('[zip] entry failed', name, e); }
+    }
+    return out;
+  }
+
   async function handleFiles(fileList, mode) {
-    const files = Array.from(fileList || []).filter(function (f) {
-      return (f.type && f.type.indexOf('image/') === 0) || /\.(jpe?g|png|webp|heic|heif|gif|bmp|tiff?)$/i.test(f.name || '');
-    });
-    if (!files.length) { toast('사진 파일만 올릴 수 있어요'); return; }
-    showBusy(true, '사진을 정리하고 있어요 · 0 / ' + files.length, 0);
-    const processed = []; let failed = 0;
-    for (let i = 0; i < files.length; i += 1) {
-      setBusy('사진을 정리하고 있어요 · ' + (i + 1) + ' / ' + files.length, i / files.length);
+    const raw = Array.from(fileList || []);
+    if (!raw.length) return;
+    uploadSheet.hidden = true;
+    showBusy(true, '사진을 준비하고 있어요 · 0 / ' + raw.length, 0.02);
+    let files = [];
+    let failed = 0;
+    let zipCount = 0;
+    for (let i = 0; i < raw.length; i += 1) {
+      const f = raw[i];
+      if (isZipFile(f)) {
+        zipCount += 1;
+        setBusy('ZIP 푸는 중… (' + (i + 1) + ' / ' + raw.length + ')', 0.02 + (i / raw.length) * 0.06);
+        try {
+          const imgs = await unzipImages(f);
+          files = files.concat(imgs);
+        } catch (e) { failed += 1; console.warn('[zip] failed', f && f.name, e); }
+      } else if (isImageFile(f)) {
+        files.push(f);
+      }
+      await nextFrame();
+    }
+    if (!files.length) {
+      showBusy(false);
+      toast(zipCount ? 'ZIP 안에서 사진을 찾지 못했어요' : '사진 파일만 올릴 수 있어요');
+      return;
+    }
+    const MAX = 500;
+    if (files.length > MAX) { failed += files.length - MAX; files = files.slice(0, MAX); }
+    const n = files.length;
+    const processed = [];
+    for (let i = 0; i < n; i += 1) {
+      setBusy('분석 중 ' + (i + 1) + ' / ' + n + '장 · 중복 묶음 찾는 중…', 0.08 + ((i + 1) / n) * 0.86);
       try {
         const meta = await extractExif(files[i]);
         const img = await resizeImage(files[i], 1200, 0.82);
-        processed.push({ meta: meta, img: img, file: files[i] });
+        processed.push({ meta: meta, img: img, file: files[i], an: img.an || null });
       } catch (e) { failed += 1; console.warn('[upload] skipped', files[i] && files[i].name, e); }
+      if (i % 2 === 1) await nextFrame();
     }
-    setBusy('매거진을 엮고 있어요', 0.97);
     if (!processed.length) {
       showBusy(false);
       toast('사진을 읽지 못했어요. 다른 사진으로 다시 시도해 주세요.');
       return;
     }
+    setBusy('선별하고 매거진을 엮는 중…', 0.96);
+    await nextFrame();
     const failedNote = failed ? ' (' + failed + '장은 읽지 못했어요)' : '';
     try {
+      let trip;
       if (mode === 'new') {
-        const trip = await createTripFromProcessed(processed);
-        showBusy(false);
+        trip = await createTripFromProcessed(processed);
         await loadTrip(trip.id);
         state.view = 0; state.side = 0;
+      } else {
+        await addProcessedToTrip(state.trip, processed);
+        trip = state.trip;
+      }
+      const cur = curOf(trip);
+      const sum = await applyCuration(mode === 'new' ? { target: cur.target } : {});
+      showBusy(false);
+      if (mode !== 'new') {
+        const first = tripPhotos(trip).find(isKeptPhoto);
+        if (first) goToPhoto(first.id);
+      } else {
         applyNavigation(null);
+      }
+      if (processed.length > 6 || zipCount) openCurationSheet();
+      else renderBook();
+      const keptNow = sum ? sum.kept : processed.length;
+      const outNow = sum ? sum.out : 0;
+      if (processed.length > 3 && outNow) {
+        toast(processed.length + '장을 분석했어요 — ' + keptNow + '장 채택 · ' + outNow + '장 제외' + failedNote);
+      } else if (mode === 'new') {
         toast(processed.length + '장의 사진으로 새 여행을 만들었어요' + failedNote);
       } else {
-        const added = await addProcessedToTrip(state.trip, processed);
-        await saveNow();
-        showBusy(false);
-        renderBook();
-        if (added.length) goToPhoto(added[0].id);
         toast(processed.length + '장을 여행에 더했어요' + failedNote);
       }
     } catch (e) {
@@ -1118,7 +1764,7 @@
     libList.innerHTML = '';
     if (!state.trips.length) { libList.innerHTML = '<div class="toc-empty">아직 저장된 여행이 없어요.</div>'; return; }
     for (const t of state.trips) {
-      const count = t.days.reduce(function (n, d) { return n + d.photos.length; }, 0);
+      const count = t.days.reduce(function (n, d) { return n + keptPids(d).length; }, 0);
       const row = document.createElement('div');
       row.className = 'lib-row' + (state.trip && state.trip.id === t.id ? ' active' : '');
       row.innerHTML = '<button class="lib-main" type="button" data-open-trip="' + esc(t.id) + '">' +
@@ -1206,7 +1852,7 @@
     const outPhotos = [];
     for (const id of ids) {
       const p = state.photos.get(id); if (!p) continue;
-      const o = { id: p.id, url: p.url || null, date: p.date, takenAt: p.takenAt, lat: p.lat, lng: p.lng, caption: p.caption || '', place: p.place || '', w: p.w, h: p.h };
+      const o = { id: p.id, url: p.url || null, date: p.date, takenAt: p.takenAt, lat: p.lat, lng: p.lng, caption: p.caption || '', place: p.place || '', w: p.w, h: p.h, name: p.name || '', an: p.an || null, cur: p.cur || null, lock: p.lock || null, lockReason: p.lockReason || null, lockGroup: p.lockGroup || null };
       if (p.blob) { try { o.dataUrl = await blobToDataURL(p.blob); } catch (e) {} }
       outPhotos.push(o);
     }
@@ -1234,7 +1880,7 @@
         const nid = uid('p'); idMap.set(p.id, nid);
         let blob = null;
         if (p.dataUrl) { const res = await fetch(p.dataUrl); blob = await res.blob(); }
-        newPhotos.push({ id: nid, tripId: newId, blob: blob, url: blob ? null : (p.url || null), date: p.date, takenAt: p.takenAt, lat: p.lat, lng: p.lng, caption: p.caption || '', place: p.place || '', w: p.w, h: p.h });
+        newPhotos.push({ id: nid, tripId: newId, blob: blob, url: blob ? null : (p.url || null), date: p.date, takenAt: p.takenAt, lat: p.lat, lng: p.lng, caption: p.caption || '', place: p.place || '', w: p.w, h: p.h, name: p.name || '', an: p.an || null, cur: p.cur || null, lock: p.lock || null, lockReason: p.lockReason || null, lockGroup: p.lockGroup || null });
       }
       newTrip.days.forEach(function (d) {
         d.id = uid('d');
@@ -1251,6 +1897,304 @@
       console.warn('[import] failed', e);
       toast('JSON 파일을 읽지 못했어요');
     }
+  }
+
+  /* ------------------------------------------------------------------------
+     12-b. 업로드 모달 · 아이폰 단축어 가이드 · 선별(큐레이션) 시트 UI
+     ------------------------------------------------------------------------ */
+  const curSheetEls = {
+    summary: $('#curSummary'), keepN: $('#curKeepN'), outN: $('#curOutN'), body: $('#curBody'),
+    from: $('#curFrom'), to: $('#curTo'), region: $('#curRegion'), keyword: $('#curKeyword'),
+    custom: $('#curTargetCustom'), note: $('#aiNote'), hint: $('#aiHint'), state: $('#aiState'),
+    keyOpen: $('#aiKeyOpen'), keyPanel: $('#aiKeyPanel'), keyInput: $('#aiKeyInput'), model: $('#aiModelInput'),
+    run: $('#aiRun')
+  };
+  function aiNote(text, isError) {
+    if (!curSheetEls.note) return;
+    curSheetEls.note.textContent = text || '';
+    curSheetEls.note.className = 'ai-note' + (text ? (isError ? ' is-error' : ' is-ok') : '');
+  }
+  function openUploadSheet(mode) {
+    if (mode) state.uploadMode = mode;
+    const g = $('#shortcutGuide');
+    if (g && g.tagName === 'DETAILS') g.open = false;
+    uploadSheet.hidden = false;
+  }
+  function closeUploadSheet() { uploadSheet.hidden = true; }
+  function openCurationSheet() {
+    if (!state.trip) return;
+    const wasHidden = curationSheet.hidden;
+    curationSheet.hidden = false;
+    state.curTab = (wasHidden || !state.curTab) ? 'keep' : state.curTab;
+    state.curCompare = null;
+    const need = !state.trip.curation || tripPhotos(state.trip).some(function (p) { return !p.cur; });
+    if (need) applyCuration({});
+    else renderCurationSheet();
+  }
+  function closeCurationSheet() {
+    curationSheet.hidden = true;
+    state.curCompare = null;
+    saveNow();
+  }
+  function fmtWhen(p) {
+    const t = Date.parse(p.takenAt || '');
+    if (!isFinite(t)) return p.date || '';
+    const d = new Date(t);
+    return pad2(d.getMonth() + 1) + '.' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+  }
+  function curGroupsMap() {
+    const map = new Map();
+    tripPhotos(state.trip).forEach(function (p) {
+      const g = p.cur && p.cur.group;
+      if (!g) return;
+      if (!map.has(g)) map.set(g, []);
+      map.get(g).push(p.id);
+    });
+    return map;
+  }
+  function curCardHTML(p, isOut, groupsMap) {
+    const trip = state.trip;
+    const isCover = trip.coverPhotoId === p.id;
+    const r = (p.cur && p.cur.reason) || '';
+    const gid = p.cur && p.cur.group;
+    const groupN = gid && groupsMap.get(gid) ? groupsMap.get(gid).length : 0;
+    const badges = [];
+    if (isCover) badges.push('<span class="cur-badge b-cover">표지</span>');
+    if (isOut && r) badges.push('<span class="cur-badge b-' + esc(r) + '">' + esc(REASON_LABEL[r] || '제외') + '</span>');
+    if (!isOut && trip.curation && trip.curation.source === 'ai' && p.lock === 'keep' && !isCover) badges.push('<span class="cur-badge b-ai">AI 픽</span>');
+    const num = state.photoNo.get(p.id) || (p.w ? '' : '');
+    const actions = [];
+    if (isOut) {
+      actions.push('<button class="cur-mini" type="button" data-cur-keep="' + esc(p.id) + '">되살리기</button>');
+      if (groupN >= 2) actions.push('<button class="cur-mini" type="button" data-cur-compare="' + esc(gid) + '">같은 구도 ' + groupN + '장 비교</button>');
+    } else {
+      if (!isCover) actions.push('<button class="cur-mini" type="button" data-cur-cover="' + esc(p.id) + '">표지</button>');
+      if (groupN >= 2) actions.push('<button class="cur-mini" type="button" data-cur-compare="' + esc(gid) + '">비교</button>');
+      actions.push('<button class="cur-mini warn" type="button" data-cur-out="' + esc(p.id) + '">빼기</button>');
+    }
+    return '<div class="cur-card' + (isCover ? ' is-cover' : '') + '" data-cur-card="' + esc(p.id) + '" data-cur-st="' + (isOut ? 'out' : 'keep') + '">' +
+      '<div class="cur-thumb"><img src="' + photoSrc(p) + '" alt="" loading="lazy">' +
+        (num ? '<span class="cur-no">' + pad2(num) + '</span>' : '') + badges.join('') + '</div>' +
+      '<div class="cur-meta"><span class="cur-when">' + esc(fmtWhen(p)) + '</span></div>' +
+      '<div class="cur-actions">' + actions.join('') + '</div>' +
+    '</div>';
+  }
+  function dupCompareHTML(gid, groupsMap) {
+    const ids = groupsMap.get(gid) || [];
+    if (ids.length < 2) return '';
+    const items = ids.map(function (id) {
+      const p = state.photos.get(id);
+      if (!p) return '';
+      const keeper = isKeptPhoto(p);
+      const label = keeper ? '✓ 채택 중' : (REASON_LABEL[(p.cur && p.cur.reason) || ''] || '후보');
+      return '<button class="dup-item' + (keeper ? ' current' : '') + '" type="button" data-cur-swap="' + esc(id) + '"' + (keeper ? ' disabled' : '') + '>' +
+        '<img src="' + photoSrc(p) + '" alt=""><span>· ' + esc(fmtWhen(p)) + ' · ' + esc(label) + '</span></button>';
+    }).join('');
+    return '<div class="dup-compare" data-dup-group="' + esc(gid) + '"><div class="dup-head"><span>같은 구도 ' + ids.length + '장 · 더 나은 컷을 탭해서 교체</span><button class="cur-mini" type="button" data-cur-close-compare="1">닫기</button></div><div class="dup-row">' + items + '</div></div>';
+  }
+  function renderCurationSheet() {
+    const trip = state.trip;
+    if (!trip || curationSheet.hidden) return;
+    const cur = curOf(trip);
+    const photos = tripPhotos(trip);
+    const kept = photos.filter(isKeptPhoto);
+    const out = photos.filter(function (p) { return !isKeptPhoto(p); });
+    const sum = curationSummary(trip);
+    const byR = Object.keys(sum.byReason).map(function (k) { return (REASON_LABEL[k] || k) + ' ' + sum.byReason[k]; }).join(' · ');
+    curSheetEls.summary.textContent = (cur.target ? '목표 ' + cur.target + '장 · ' : '목표 전체 · ') + '채택 ' + kept.length + '장 · 제외 ' + out.length + '장' +
+      (byR ? ' (' + byR + ')' : '') + ' · ' + (cur.source === 'ai' ? '✨ AI 편집장' : '1단계 자동 선별');
+    const presets = [15, 24, 36, 0];
+    curationSheet.querySelectorAll('[data-target]').forEach(function (b) {
+      b.classList.toggle('active', Number(b.dataset.target) === (cur.target | 0));
+    });
+    if (document.activeElement !== curSheetEls.custom) {
+      curSheetEls.custom.value = presets.indexOf(cur.target | 0) >= 0 ? '' : String(cur.target || '');
+    }
+    if (document.activeElement !== curSheetEls.from) curSheetEls.from.value = (cur.filters && cur.filters.from) || '';
+    if (document.activeElement !== curSheetEls.to) curSheetEls.to.value = (cur.filters && cur.filters.to) || '';
+    if (document.activeElement !== curSheetEls.keyword) curSheetEls.keyword.value = (cur.filters && cur.filters.keyword) || '';
+    const clusters = regionClusters(photos);
+    const selKey = (cur.filters && cur.filters.region && cur.filters.region.key) || '';
+    curSheetEls.region.innerHTML = '<option value="">전체 지역</option>' + clusters.map(function (c) {
+      return '<option value="' + esc(c.key) + '"' + (c.key === selKey ? ' selected' : '') + '>' + esc(c.label) + ' · ' + c.n + '장</option>';
+    }).join('');
+    curSheetEls.region.disabled = !clusters.length;
+    // AI area
+    const cfg = geminiConfig();
+    const hasKey = Boolean(cfg.key);
+    curSheetEls.hint.hidden = hasKey;
+    curSheetEls.state.hidden = !hasKey;
+    if (hasKey) curSheetEls.state.textContent = '연결됨 · 끝 4자리 ' + cfg.key.slice(-4) + ' · ' + cfg.model;
+    curSheetEls.keyOpen.textContent = hasKey ? '키 변경' : '🔑 Gemini 키 입력';
+    if (document.activeElement !== curSheetEls.model) curSheetEls.model.value = cfg.model;
+    curSheetEls.keepN.textContent = String(kept.length);
+    curSheetEls.outN.textContent = String(out.length);
+    curationSheet.querySelectorAll('.cur-tab').forEach(function (b) {
+      const on = b.dataset.tab === (state.curTab || 'keep');
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    const groupsMap = curGroupsMap();
+    let html = '';
+    if (state.curCompare) html += dupCompareHTML(state.curCompare, groupsMap);
+    if (state.curTab === 'out') {
+      html += out.length
+        ? '<div class="cur-grid">' + out.map(function (p) { return curCardHTML(p, true, groupsMap); }).join('') + '</div>'
+        : '<div class="cur-empty">제외된 후보가 없어요 — 모두 채택됐어요.</div>';
+    } else {
+      html += kept.length
+        ? '<div class="cur-grid">' + kept.map(function (p) { return curCardHTML(p, false, groupsMap); }).join('') + '</div>'
+        : '<div class="cur-empty">채택된 사진이 없어요 — 목표 장수를 늘리거나 후보를 되살려 보세요.</div>';
+    }
+    curSheetEls.body.innerHTML = html;
+  }
+  async function swapDup(id) {
+    const p = state.photos.get(id);
+    if (!p || !p.cur || !p.cur.group) return;
+    const gid = p.cur.group;
+    const group = tripPhotos(state.trip).filter(function (q) { return q.cur && q.cur.group === gid; });
+    group.forEach(function (q) {
+      if (q.id === id) { q.lock = 'keep'; q.lockReason = null; q.lockGroup = gid; }
+      else { q.lock = 'out'; q.lockReason = 'dup'; q.lockGroup = gid; }
+    });
+    await applyCuration({});
+    toast('같은 구도 중 다른 컷으로 바꿨어요');
+  }
+  let aiClearConfirm = false, aiClearTimer = null;
+  function resetAiClear() {
+    aiClearConfirm = false;
+    clearTimeout(aiClearTimer);
+    const b = $('#aiKeyClear');
+    if (b) { b.classList.remove('confirm'); b.textContent = '키 지우기'; }
+  }
+  function bindSheetEvents() {
+    // upload modal
+    uploadSheet.addEventListener('click', function (e) {
+      if (e.target === uploadSheet || e.target.closest('[data-close]')) { closeUploadSheet(); return; }
+      if (e.target.closest('#upPick')) {
+        const mode = state.uploadMode || ((state.trip && state.trip.isSample) ? 'new' : 'add');
+        pickFiles(mode);
+        return;
+      }
+      if (e.target.closest('#upPickZip')) {
+        const mode = state.uploadMode || ((state.trip && state.trip.isSample) ? 'new' : 'add');
+        state.uploadMode = mode;
+        zipInput.value = '';
+        zipInput.click();
+        return;
+      }
+    });
+    // curation sheet
+    curationSheet.addEventListener('click', function (e) {
+      if (e.target === curationSheet || e.target.closest('[data-close]')) { closeCurationSheet(); return; }
+      const tbtn = e.target.closest('[data-target]');
+      if (tbtn) { applyCuration({ target: Number(tbtn.dataset.target) }); return; }
+      const tab = e.target.closest('[data-tab]');
+      if (tab) { state.curTab = tab.dataset.tab; renderCurationSheet(); return; }
+      const outBtn = e.target.closest('[data-cur-out]');
+      if (outBtn) {
+        const p = state.photos.get(outBtn.dataset.curOut);
+        if (p) { p.lock = 'out'; p.lockReason = 'manual'; applyCuration({}).then(function () { toast('사진을 뺐어요'); }); }
+        return;
+      }
+      const keepBtn = e.target.closest('[data-cur-keep]');
+      if (keepBtn) {
+        const p = state.photos.get(keepBtn.dataset.curKeep);
+        if (p) { p.lock = 'keep'; p.lockReason = null; applyCuration({}).then(function () { toast('사진을 되살렸어요'); }); }
+        return;
+      }
+      const cmp = e.target.closest('[data-cur-compare]');
+      if (cmp) { state.curCompare = cmp.dataset.curCompare; renderCurationSheet(); return; }
+      if (e.target.closest('[data-cur-close-compare]')) { state.curCompare = null; renderCurationSheet(); return; }
+      const swap = e.target.closest('[data-cur-swap]');
+      if (swap) { if (!swap.disabled) swapDup(swap.dataset.curSwap); return; }
+      const cov = e.target.closest('[data-cur-cover]');
+      if (cov) {
+        const p = state.photos.get(cov.dataset.curCover);
+        if (p) { state.trip.coverPhotoId = p.id; saveNow(); renderBook(); renderCurationSheet(); toast('표지 사진으로 정했어요'); }
+        return;
+      }
+      if (e.target.closest('#curDone')) { closeCurationSheet(); renderBook(); return; }
+    });
+    curationSheet.addEventListener('change', function (e) {
+      const t = e.target;
+      const cur = curOf(state.trip);
+      if (t === curSheetEls.custom) {
+        const n = Math.max(1, Math.min(999, parseInt(t.value, 10) || 0));
+        if (n) applyCuration({ target: n });
+        return;
+      }
+      if (t === curSheetEls.from) { cur.filters.from = t.value || ''; applyCuration({}); return; }
+      if (t === curSheetEls.to) { cur.filters.to = t.value || ''; applyCuration({}); return; }
+      if (t === curSheetEls.region) {
+        const key = t.value || '';
+        cur.filters.region = null;
+        if (key) {
+          const c = regionClusters(tripPhotos(state.trip)).find(function (x) { return x.key === key; });
+          if (c) cur.filters.region = { key: c.key, lat: c.lat, lng: c.lng, r: c.r, label: c.label };
+        }
+        applyCuration({});
+        return;
+      }
+      if (t === curSheetEls.keyword) { cur.filters.keyword = String(t.value || '').trim(); applyCuration({}); }
+    });
+    curationSheet.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' && e.target === curSheetEls.keyword) { e.preventDefault(); e.target.blur(); }
+      if (e.key === 'Enter' && e.target === curSheetEls.custom) { e.preventDefault(); e.target.blur(); }
+    });
+    // AI key panel
+    curSheetEls.keyOpen.addEventListener('click', function () {
+      curSheetEls.keyPanel.hidden = !curSheetEls.keyPanel.hidden;
+      if (!curSheetEls.keyPanel.hidden) curSheetEls.keyInput.focus();
+    });
+    $('#aiKeySave').addEventListener('click', function () {
+      const typed = cleanKey(curSheetEls.keyInput.value);
+      const old = geminiConfig();
+      const key = typed || old.key;
+      const problem = geminiKeyProblem(key);
+      if (problem === 'empty') { aiNote('API 키를 먼저 붙여 넣어 주세요. AI Studio에서 무료로 만들 수 있어요.', true); return; }
+      if (problem === 'space') { aiNote('키 가운데에 공백이 있어요 — 키를 다시 복사해 붙여 넣어 주세요.', true); return; }
+      if (problem === 'short') { aiNote('키가 너무 짧아요 — AIza… 나 AQ.… 로 시작하는 키 전체를 붙여 넣어 주세요.', true); return; }
+      const model = String(curSheetEls.model.value || '').trim() || GEMINI_DEFAULT_MODEL;
+      saveGeminiConfig(key, model);
+      curSheetEls.keyInput.value = '';
+      curSheetEls.keyPanel.hidden = true;
+      resetAiClear();
+      renderCurationSheet();
+      aiNote('저장했어요. 이제 ✨ AI 편집장을 부를 수 있어요.', false);
+      toast('Gemini 키를 이 기기에 저장했어요');
+    });
+    $('#aiKeyTest').addEventListener('click', function () {
+      const testBtn = this;
+      const typed = cleanKey(curSheetEls.keyInput.value);
+      if (typed && !geminiKeyProblem(typed)) saveGeminiConfig(typed, String(curSheetEls.model.value || '').trim() || geminiConfig().model);
+      renderCurationSheet();
+      testBtn.disabled = true;
+      aiNote('연결을 확인하고 있어요…', false);
+      geminiJson('Reply with only this JSON: {"ok":true}', { timeout: 30000 }).then(function (res) {
+        aiNote(res && res.ok ? '연결됐어요 — ' + geminiConfig().model + ' 로 쓸 수 있어요.' : '응답 형식이 달라요. 한 번 더 눌러 주세요.', false);
+      }, function (err) {
+        aiNote('연결하지 못했어요 — ' + geminiError(err), true);
+      }).then(function () { testBtn.disabled = false; });
+    });
+    $('#aiKeyClear').addEventListener('click', function () {
+      const btn = this;
+      if (!geminiReady()) { aiNote('지울 키가 없어요.', false); return; }
+      if (!aiClearConfirm) {
+        aiClearConfirm = true;
+        btn.classList.add('confirm');
+        btn.textContent = '한 번 더 누르면 지워져요';
+        clearTimeout(aiClearTimer);
+        aiClearTimer = setTimeout(resetAiClear, 2600);
+        return;
+      }
+      resetAiClear();
+      writeLS(GEMINI_LS, {});
+      renderCurationSheet();
+      aiNote('키를 지웠어요. 이제 무료 1단계 선별만 써요.', false);
+      toast('Gemini 키를 지웠어요');
+    });
+    curSheetEls.run.addEventListener('click', runAiCuration);
   }
 
   /* ------------------------------------------------------------------------
@@ -1278,7 +2222,7 @@
 
     let pageNo = 1;
     const tocRows = trip.days.map(function (day, di) {
-      pageNo += 1 + Math.max(1, Math.ceil(Math.max(0, day.photos.length - 1 - 4) / 4)) + 0;
+      pageNo += 1 + Math.max(1, Math.ceil(Math.max(0, keptPids(day).length - 1 - 4) / 4)) + 0;
       pageNo += 1; // gallery page
       return '<div class="print-toc-row"><span class="n">' + pad2(di + 1) + '</span><span><span class="d">' + dateShort(day.date) + ' · DAY ' + (di + 1) + '</span><div class="t">' + esc(day.title || '제목 없는 하루') + '</div></span><span class="p">' + pad2(Math.max(1, pageNo - 1)) + '</span></div>';
     }).join('');
@@ -1292,7 +2236,7 @@
       '<div class="print-stats"><div><b>' + st.days + '</b><span>DAYS</span></div><div><b>' + st.photos + '</b><span>PHOTOS</span></div><div><b>' + st.places + '</b><span>PLACES</span></div></div></section>');
 
     trip.days.forEach(function (day, di) {
-      const photos = day.photos.map(function (id) { return state.photos.get(id); }).filter(Boolean);
+      const photos = keptPids(day).map(function (id) { return state.photos.get(id); }).filter(Boolean);
       const hero = photos[0]; const rest = photos.slice(1);
       parts.push('<section class="print-page"><div class="print-day-head"><span class="print-pill">DAY ' + pad2(di + 1) + '</span><span class="print-day-date">' + dateEditorial(day.date) + '</span></div>' +
         '<h2 class="print-day-title">' + esc(day.title || '') + '</h2>' +
@@ -1350,7 +2294,9 @@
       setStep(target, target < currentStep() ? 'prev' : 'next');
     });
     btnPrint.addEventListener('click', printBook);
-    btnAddPhotos.addEventListener('click', function () { pickFiles(state.trip && state.trip.isSample ? 'new' : 'add'); });
+    btnAddPhotos.addEventListener('click', function () { openUploadSheet(state.trip && state.trip.isSample ? 'new' : 'add'); });
+    btnCuration.addEventListener('click', function () { openCurationSheet(); });
+    bindSheetEvents();
     btnLibrary.addEventListener('click', openLibrary);
 
     // book delegated
@@ -1361,8 +2307,8 @@
       if (cta) {
         const act = cta.dataset.action;
         if (act === 'photo') { const fig = cta.closest('[data-photo-id]'); if (fig) openPhotoSheet(fig.dataset.photoId); return; }
-        if (act === 'new-trip') { pickFiles('new'); return; }
-        if (act === 'add-photos') { pickFiles('add'); return; }
+        if (act === 'new-trip') { openUploadSheet('new'); return; }
+        if (act === 'add-photos') { openUploadSheet('add'); return; }
       }
     });
     book.addEventListener('input', function (e) {
@@ -1432,13 +2378,17 @@
     // library sheet
     librarySheet.addEventListener('click', function (e) { if (e.target === librarySheet) closeLibrary(); });
     librarySheet.querySelectorAll('[data-close]').forEach(function (b) { b.addEventListener('click', closeLibrary); });
-    $('#libNew').addEventListener('click', function () { closeLibrary(); pickFiles('new'); });
+    $('#libNew').addEventListener('click', function () { closeLibrary(); openUploadSheet('new'); });
     $('#libSample').addEventListener('click', showSampleTrip);
     $('#libExport').addEventListener('click', exportCurrentTrip);
     $('#libImport').addEventListener('click', function () { jsonInput.value = ''; jsonInput.click(); });
 
     fileInput.addEventListener('change', function () {
       const files = fileInput.files;
+      if (files && files.length) handleFiles(files, state.uploadMode || 'add');
+    });
+    zipInput.addEventListener('change', function () {
+      const files = zipInput.files;
       if (files && files.length) handleFiles(files, state.uploadMode || 'add');
     });
     jsonInput.addEventListener('change', function () {
@@ -1465,6 +2415,8 @@
     // keyboard
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape') {
+        if (!uploadSheet.hidden) { closeUploadSheet(); return; }
+        if (!curationSheet.hidden) { closeCurationSheet(); return; }
         if (!photoSheet.hidden) { closePhotoSheet(); return; }
         if (!librarySheet.hidden) { closeLibrary(); return; }
         const el = document.activeElement;
@@ -1474,7 +2426,7 @@
       const ae = document.activeElement;
       const editing = ae && (ae.isContentEditable || ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT');
       if (editing) return;
-      if (!photoSheet.hidden || !librarySheet.hidden) return;
+      if (!photoSheet.hidden || !librarySheet.hidden || !curationSheet.hidden || !uploadSheet.hidden) return;
       if (e.key === 'ArrowRight') { e.preventDefault(); next(); }
       else if (e.key === 'ArrowLeft') { e.preventDefault(); prev(); }
     });
@@ -1529,7 +2481,13 @@
     const chosen = trips.find(function (t) { return t.id === last; }) || trips[0];
     if (chosen) await loadTrip(chosen.id);
     registerSW();
-    window.__voyage = { state: state, handleFiles: handleFiles, buildPrint: buildPrint };
+    window.__voyage = {
+      state: state, handleFiles: handleFiles, buildPrint: buildPrint,
+      applyCuration: applyCuration, curationSummary: curationSummary, curOf: curOf,
+      photoScore: photoScore, qualityFlags: qualityFlags, hammingHex: hammingHex, isKeptPhoto: isKeptPhoto,
+      geminiKeyProblem: geminiKeyProblem, geminiError: geminiError, geminiReady: geminiReady, geminiConfig: geminiConfig,
+      openCurationSheet: openCurationSheet, openUploadSheet: openUploadSheet, renderCurationSheet: renderCurationSheet
+    };
   }
 
   init();

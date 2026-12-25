@@ -63,3 +63,17 @@
   font-display: swap;
   src: url(gowun-batang-700-korean.woff2) format('woff2');
 }
+
+/* 한자(Hanzi/Hanja) 전용 — 한자 영역만 잡는 로컬 글꼴이라 한글은 Gowun Batang 그대로 두고,
+   한자만 한 가지 얼굴로 통일된다. (예: 外滩의 外만 Gowun Batang 한자, 滩만 다른 글꼴로 튀어 보이던 문제)
+   세리프가 있는 기기(iPhone: Songti SC 등)는 세리프로, 없는 기기는 같은 산세리프 계열로 묶어 크기 튐을 막는다. */
+@font-face {
+  font-family: 'Voyage Han Serif';
+  src: local('Songti SC'), local('STSong'), local('Noto Serif CJK SC'), local('Noto Serif SC'), local('Source Han Serif SC'), local('Noto Serif KR'), local('AppleMyungjo'), local('Nanum Myeongjo'), local('Noto Serif CJK KR'), local('NotoSerifCJKKR-Regular'), local('Noto Serif CJK JP'), local('SimSun'), local('Batang'), local('UnBatang'), local('Noto Sans CJK KR'), local('Noto Sans SC'), local('WenQuanYi Zen Hei');
+  unicode-range: U+2E80-2EFF, U+2F00-2FDF, U+3000-303F, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FF00-FFEF, U+20000-2FA1F;
+}
+@font-face {
+  font-family: 'Voyage Han Sans';
+  src: local('PingFang SC'), local('Hiragino Sans GB'), local('Noto Sans CJK SC'), local('Noto Sans SC'), local('Noto Sans CJK KR'), local('Noto Sans KR'), local('Microsoft YaHei'), local('WenQuanYi Zen Hei');
+  unicode-range: U+2E80-2EFF, U+2F00-2FDF, U+3000-303F, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FF00-FFEF, U+20000-2FA1F;
+}

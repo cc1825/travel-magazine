@@ -8,15 +8,25 @@
 ## 사용법
 
 1. 처음 열면 **샘플 여행**(2026 Winter · Shanghai & Hangzhou)이 완성된 매거진으로 열립니다.
-2. `＋ 사진 올리기` / 표지의 `＋ 내 여행 만들기`로 사진을 고르거나 드래그해 놓으면,
-   - EXIF의 촬영 일시(`DateTimeOriginal`)로 날짜별 챕터를 자동으로 나누고
-   - GPS 위도·경도를 읽어 동선 지도에 번호 마커와 경로를 그립니다.
+2. `＋ 사진 올리기`(또는 표지의 `＋ 내 여행 만들기`) → **`사진첩에서 한꺼번에 고르기`**로 사진을 고르거나 드래그해 놓으면,
+   - 아이폰 사진첩 검색창에 날짜(`2026년 12월`)·장소(`홍콩`, `디즈니`)를 검색 → 여러 장 손가락으로 드래그 선택 → 100~300장을 그대로 올려도 됩니다.
+   - EXIF의 촬영 일시(`DateTimeOriginal`)로 날짜별 챕터를 자동으로 나누고, GPS 위도·경도를 읽어 동선 지도에 번호 마커와 경로를 그립니다.
    - EXIF가 없는 사진은 파일 수정일(없으면 현재 날짜)로 안전하게 묶습니다.
    - 사진은 브라우저에서 긴 변 1200px JPEG로 줄여 IndexedDB에 저장하므로 새로고침해도 유지됩니다.
-3. 표지 제목·부제·기간·도시, 날짜별 제목·메모, 사진 캡션·장소는 **바로 탭해서 수정**합니다.
-4. 사진을 탭하면 편집 시트가 열려 장소·캡션·날짜 변경, 순서 바꾸기, 그날의 대표 사진·표지 지정, 사진 빼기가 됩니다.
-5. `PDF / 인쇄`는 A4 매거진 전용 인쇄 스타일로 표지·목차·Day별 페이지를 출력합니다.
-6. 왼쪽 위 `Voyage Journal`을 누르면 여행 목록(전환·삭제), 샘플 보기, JSON 내보내기·불러오기가 있습니다.
+   - 보조: `파일 / ZIP으로 올리기`로 `.zip`(단축어 `아카이브 생성` 등)을 그대로 골라도 자동으로 풀려 같은 흐름으로 들어갑니다.
+3. **1단계 자동 선별(무료·브라우저 안)**: 업로드하는 동안 사진마다 dHash(8×8)·선명도(라플라시안 분산)·노출·화면 비율을 계산해
+   - 같은 구도·비슷한 시각의 **중복 그룹**(예: 연사 3~5장)을 묶어 가장 선명한 대표 컷만 채택,
+   - `흔들림`, `어두움/과노출`, `스크린샷 의심` 컷을 자동 제외하고,
+   - **목표 장수**(`15장 · 24장 · 36장 · 전체`, 직접 입력)에 맞춰 날짜·시간대(오전/오후/저녁)·장소별로 균형 있게 고릅니다.
+   - 상단 `선별`에서 **선별 결과 시트**(`채택됨 N장` / `제외된 후보 M장` 탭, 제외 이유 배지, 한 번에 `되살리기`/`빼기`, `같은 구도 3장 비교`로 다른 컷 교체)를 엽니다.
+   - 시트의 **기간(시작일~종료일) · 지역(지도 범위 클러스터 / 도시·장소 키워드)** 필터로 여행 기간·지역 사진만 남길 수 있습니다.
+4. **2단계 Gemini AI 편집장(선택)**: 선별 시트에서 Gemini API 키(`AIza…` 또는 `AQ.…` 형식, 이 기기의 localStorage에만 저장)를 넣고 `✨ AI 편집장으로 베스트 고르기`를 누르면
+   - 1단계 후보(최대 45장)의 360px 썸네일과 촬영 시각·GPS를 Gemini에 보내 **표지 1장 · 베스트 N장 · 여행 제목/부제 · 날짜별 소제목 · 사진별 한 줄 캡션**을 JSON으로 받아 자동 적용합니다.
+   - 키가 없거나 호출이 실패해도 안내 문구만 보여 주고 1단계 결과는 그대로 유지됩니다. (키를 넣지 않으면 외부 요청 없음)
+5. 표지 제목·부제·기간·도시, 날짜별 제목·메모, 사진 캡션·장소는 **바로 탭해서 수정**합니다.
+6. 사진을 탭하면 편집 시트가 열려 장소·캡션·날짜 변경, 순서 바꾸기, 그날의 대표 사진·표지 지정, 사진 빼기가 됩니다.
+7. `PDF / 인쇄`는 A4 매거진 전용 인쇄 스타일로 표지·목차·Day별 페이지를 출력합니다.
+8. 왼쪽 위 `Voyage Journal`을 누르면 여행 목록(전환·삭제), 샘플 보기, JSON 내보내기·불러오기가 있습니다.
 
 ### 화면 구성
 
@@ -35,12 +45,12 @@
 ```
 index.html                 앱 셸
 styles.css                 화면 스타일 + @media print (A4 매거진)
-app.js                     모든 기능 (vanilla JS, 외부 서비스 없음)
-sw.js                      오프라인 앱 셸 캐시
+app.js                     모든 기능 (vanilla JS: 분석·선별·AI 편집장·ZIP 해제 포함)
+sw.js                      오프라인 앱 셸 캐시 (voyage-shell-v3)
 manifest.webmanifest       PWA 매니페스트
 icons/                     icon.svg · icon-32/180/192/512.png
-vendor/                    leaflet.js · leaflet.css · exifr.full.umd.js (로컬 번들)
-assets/fonts/              Cormorant Garamond(latin) · Gowun Batang(한글 세리프) — self-hosted
+vendor/                    leaflet.js · leaflet.css · exifr.full.umd.js · jszip.min.js (로컬 번들)
+assets/fonts/              Cormorant Garamond(latin) · Gowun Batang(한글 세리프) · 한자 전용 로컬 스택(Voyage Han Serif/Sans) — self-hosted
 assets/sample/             샘플 여행 사진 8장 (WebP)
 ```
 
@@ -48,5 +58,6 @@ assets/sample/             샘플 여행 사진 8장 (WebP)
 
 - 샘플 여행 사진은 이 프로토타입용으로 생성한 이미지입니다.
 - 지도 타일 © OpenStreetMap contributors, 지도 라이브러리 Leaflet (BSD-2-Clause).
-- EXIF 파싱 exifr (MIT).
-- 글꼴: Cormorant Garamond, Gowun Batang (SIL Open Font License 1.1).
+- EXIF 파싱 exifr (MIT), ZIP 해제 JSZip (MIT).
+- 글꼴: Cormorant Garamond, Gowun Batang (SIL Open Font License 1.1). 한자(Hanzi/Hanja)는 기기에 있는 CJK 글꼴을 `unicode-range`로만 골라 씁니다(iPhone: Songti SC / PingFang SC).
+- Gemini API는 사용자가 자기 키를 넣었을 때만 호출하며, 키는 이 브라우저의 localStorage에만 저장합니다.
