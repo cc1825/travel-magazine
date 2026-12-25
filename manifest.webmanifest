@@ -1,0 +1,17 @@
+{
+  "name": "Voyage · 여행 매거진",
+  "short_name": "여행 매거진",
+  "description": "여행 사진을 올리면 날짜와 위치를 읽어 책처럼 넘기는 여행 매거진으로 엮어주는 정적 웹앱.",
+  "lang": "ko",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#faf8f4",
+  "theme_color": "#faf8f4",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

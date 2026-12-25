@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Voyage · 여행 매거진</title>
+  <meta name="description" content="여행 사진을 올리면 날짜와 위치를 읽어 책처럼 넘기는 여행 매거진으로 엮어주는 정적 웹앱.">
+  <meta name="theme-color" content="#faf8f4">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="여행 매거진">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="icon" href="icons/icon-32.png" sizes="32x32" type="image/png">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="stylesheet" href="vendor/leaflet.css">
+  <link rel="stylesheet" href="assets/fonts/fonts.css">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div id="app">
+    <header class="topbar">
+      <button id="btnLibrary" class="brand-btn" type="button" aria-label="여행 목록 열기">
+        <span class="brand-mark" aria-hidden="true">✦</span>
+        <span class="brand-text">
+          <span class="brand-name">Voyage Journal</span>
+          <span class="brand-sub">TRAVEL MAGAZINE</span>
+        </span>
+      </button>
+      <div class="topbar-center" id="topChapter" aria-live="polite">VOL. 01 · TRAVEL JOURNAL</div>
+      <div class="topbar-actions">
+        <button id="btnAddPhotos" class="btn-ghost" type="button" title="사진 올리기">
+          <span class="plus" aria-hidden="true">＋</span><span class="lbl-long">사진 올리기</span><span class="lbl-short">사진</span>
+        </button>
+        <button id="btnPrint" class="btn-ghost" type="button" title="PDF 저장 · 인쇄">
+          <span class="lbl-long">PDF / 인쇄</span><span class="lbl-short">PDF</span>
+        </button>
+      </div>
+    </header>
+
+    <main class="stage" id="stage">
+      <button class="nav-arrow prev" id="btnPrevSide" type="button" aria-label="이전 페이지">‹</button>
+      <div class="book" id="book" aria-live="polite"></div>
+      <button class="nav-arrow next" id="btnNextSide" type="button" aria-label="다음 페이지">›</button>
+    </main>
+
+    <footer class="bottombar">
+      <div class="bb-inner">
+        <button class="bb-arrow" id="btnPrev" type="button" aria-label="이전 페이지">‹</button>
+        <div class="bb-dots" id="dots" role="tablist" aria-label="페이지 이동"></div>
+        <button class="bb-arrow" id="btnNext" type="button" aria-label="다음 페이지">›</button>
+        <div class="bb-count" aria-hidden="true"><span id="pageNow">01</span><span class="bb-sep">/</span><span id="pageTotal">04</span></div>
+      </div>
+    </footer>
+  </div>
+
+  <!-- 사진 편집 시트 -->
+  <div class="sheet-backdrop" id="photoSheet" hidden>
+    <div class="sheet photo-sheet" role="dialog" aria-modal="true" aria-label="사진 편집">
+      <button class="sheet-close" data-close="photoSheet" type="button" aria-label="닫기">×</button>
+      <div class="ps-media"><img id="psImg" alt="선택한 사진"></div>
+      <div class="ps-body">
+        <div class="ps-meta"><span id="psIndex">PHOTO 01</span><span id="psGps"></span></div>
+        <label class="field"><span>장소</span><input id="psPlace" type="text" placeholder="예: The Bund · 外滩" autocomplete="off"></label>
+        <label class="field"><span>캡션</span><textarea id="psCaption" rows="2" placeholder="이 순간을 한 줄로 남겨보세요"></textarea></label>
+        <label class="field"><span>날짜</span><input id="psDate" type="date"></label>
+        <div class="ps-actions">
+          <button id="psPrev" class="chip-btn" type="button">← 앞으로</button>
+          <button id="psNext" class="chip-btn" type="button">뒤로 →</button>
+          <button id="psHero" class="chip-btn" type="button">이 날의 대표 사진</button>
+          <button id="psCover" class="chip-btn" type="button">표지 사진으로</button>
+          <button id="psDelete" class="chip-btn danger" type="button">사진 빼기</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 여행 목록 시트 -->
+  <div class="sheet-backdrop" id="librarySheet" hidden>
+    <div class="sheet library-sheet" role="dialog" aria-modal="true" aria-label="내 여행들">
+      <button class="sheet-close" data-close="librarySheet" type="button" aria-label="닫기">×</button>
+      <p class="kicker">LIBRARY</p>
+      <h2 class="lib-title serif">내 여행들</h2>
+      <div class="lib-list" id="libList"></div>
+      <div class="lib-actions">
+        <button class="lib-primary" id="libNew" type="button">＋ 사진 올리고 새 여행 시작</button>
+        <button id="libSample" type="button">샘플 여행 보기</button>
+        <button id="libExport" type="button">JSON 내보내기</button>
+        <button id="libImport" type="button">JSON 불러오기</button>
+      </div>
+      <p class="lib-note">사진과 편집 내용은 이 브라우저 안(IndexedDB)에만 저장돼요. 기기를 옮길 때는 JSON 내보내기를 써 주세요.</p>
+    </div>
+  </div>
+
+  <!-- 드롭 안내 -->
+  <div class="drop-overlay" id="dropOverlay" hidden>
+    <div class="drop-inner"><span class="drop-mark">✦</span>여기에 사진을 놓아주세요</div>
+  </div>
+
+  <!-- 작업 중 -->
+  <div class="busy" id="busy" hidden>
+    <div class="busy-card">
+      <div class="spinner" aria-hidden="true"></div>
+      <p id="busyText">사진을 정리하고 있어요</p>
+      <div class="busy-bar"><i id="busyBar"></i></div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <div id="printRoot" aria-hidden="true"></div>
+
+  <input type="file" id="fileInput" accept="image/*" multiple hidden>
+  <input type="file" id="jsonInput" accept="application/json,.json" hidden>
+
+  <script src="vendor/leaflet.js"></script>
+  <script src="vendor/exifr.full.umd.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

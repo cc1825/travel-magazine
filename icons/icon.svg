@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Voyage travel magazine">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#354852"/>
+      <stop offset="1" stop-color="#22313a"/>
+    </linearGradient>
+    <linearGradient id="pageL" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f7f0e2"/>
+      <stop offset="1" stop-color="#ebdfca"/>
+    </linearGradient>
+    <linearGradient id="pageR" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fffbf2"/>
+      <stop offset="1" stop-color="#f3e8d5"/>
+    </linearGradient>
+    <clipPath id="photoClip"><rect x="290" y="214" width="98" height="70" rx="5"/></clipPath>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <circle cx="356" cy="160" r="46" fill="#c9633f"/>
+  <!-- left page -->
+  <path d="M256 198 C 210 170 150 166 100 178 L 100 374 C 150 362 210 366 256 394 Z" fill="url(#pageL)"/>
+  <!-- right page -->
+  <path d="M256 198 C 302 170 362 166 412 178 L 412 374 C 362 362 302 366 256 394 Z" fill="url(#pageR)"/>
+  <!-- photo block on right page -->
+  <g clip-path="url(#photoClip)">
+    <rect x="290" y="214" width="98" height="70" fill="#3f5a6e"/>
+    <circle cx="366" cy="234" r="10" fill="#e9a27c"/>
+    <path d="M290 284 L 322 250 L 346 272 L 362 256 L 388 284 Z" fill="#f6ecdb"/>
+  </g>
+  <!-- text lines -->
+  <path d="M128 226 C 158 216 186 216 220 223" stroke="#b7a589" stroke-width="9" stroke-linecap="round" fill="none"/>
+  <path d="M128 254 C 152 246 176 246 200 251" stroke="#c9bba3" stroke-width="8" stroke-linecap="round" fill="none"/>
+  <path d="M128 280 C 152 272 176 272 204 277" stroke="#c9bba3" stroke-width="8" stroke-linecap="round" fill="none"/>
+  <path d="M290 306 C 322 300 350 300 384 306" stroke="#c9bba3" stroke-width="8" stroke-linecap="round" fill="none"/>
+  <path d="M290 332 C 316 326 342 326 368 331" stroke="#d3c6af" stroke-width="8" stroke-linecap="round" fill="none"/>
+  <!-- spine -->
+  <path d="M256 202 L 256 388" stroke="#c8b79c" stroke-width="6" stroke-linecap="round"/>
+  <!-- terracotta wave -->
+  <path d="M118 414 C 164 430 206 408 256 420 C 304 432 350 410 396 424" stroke="#c9633f" stroke-width="9" stroke-linecap="round" fill="none"/>
+</svg>
