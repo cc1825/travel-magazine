@@ -1,5 +1,5 @@
-/* Voyage · 여행 매거진 — offline app-shell cache (v10: 누더기 코드 정리 · AI 저널 정리 · 사진 관리 시트) */
-const CACHE = 'voyage-shell-v10';
+/* Voyage · 여행 매거진 — offline app-shell cache (v11: 상단 바 중복 '‹ 목록' 버튼 제거 — 로고 버튼만 남김) */
+const CACHE = 'voyage-shell-v11';
 const SHELL = [
   './',
   './index.html',

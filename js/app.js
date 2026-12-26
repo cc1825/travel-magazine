@@ -59,7 +59,7 @@
   const book = $('#book');
   const dots = $('#dots'), pageNow = $('#pageNow'), pageTotal = $('#pageTotal'), topChapter = $('#topChapter');
   const btnPrev = $('#btnPrev'), btnNext = $('#btnNext'), btnPrevSide = $('#btnPrevSide'), btnNextSide = $('#btnNextSide');
-  const btnBack = $('#btnBack'), btnAddPhotos = $('#btnAddPhotos'), btnPrint = $('#btnPrint'), btnLibrary = $('#btnLibrary');
+  const btnAddPhotos = $('#btnAddPhotos'), btnPrint = $('#btnPrint'), btnLibrary = $('#btnLibrary');
   const photoSheet = $('#photoSheet'), librarySheet = $('#librarySheet'), uploadSheet = $('#uploadSheet'), manageSheet = $('#manageSheet');
   const psImg = $('#psImg'), psIndex = $('#psIndex'), psGps = $('#psGps');
   const psPlace = $('#psPlace'), psCaption = $('#psCaption'), psDate = $('#psDate');
@@ -232,6 +232,7 @@
         });
       }
     });
+    views.push({ kind: 'closing', pages: ['closing'] });
     return views;
   }
   function buildPhotoIndex() {
@@ -409,12 +410,40 @@
     '</section>';
   }
 
+  function closingHTML(vi) {
+    const trip = state.trip; const st = tripStats(trip);
+    const period = displayPeriod(trip);
+    return '<section class="view view-closing" data-view="' + vi + '" data-kind="closing">' +
+      '<article class="page wide closing-page" data-page="closing">' +
+        '<div class="closing-inner">' +
+          '<p class="closing-kicker">FIN</p>' +
+          '<span class="closing-rule" aria-hidden="true"></span>' +
+          '<h2 class="closing-title serif">End of Journey</h2>' +
+          '<p class="closing-trip serif">' + esc(trip.title || '') + '</p>' +
+          '<p class="closing-meta">' + esc(period || '') + (trip.city ? ' · ' + esc(trip.city) : '') + '</p>' +
+          '<div class="closing-stats">' +
+            '<div class="closing-stat"><b>' + st.days + '</b><span>DAYS</span></div>' +
+            '<div class="closing-stat"><b>' + st.photos + '</b><span>PHOTOS</span></div>' +
+            '<div class="closing-stat"><b>' + st.places + '</b><span>PLACES</span></div>' +
+          '</div>' +
+          '<div class="closing-actions">' +
+            '<button class="closing-btn primary" type="button" data-action="print-book"><span aria-hidden="true">📄</span> PDF 저장</button>' +
+            '<button class="closing-btn" type="button" data-action="add-photos"><span aria-hidden="true">＋</span> 사진 추가</button>' +
+            '<button class="closing-btn" type="button" data-action="library">여행 목록</button>' +
+          '</div>' +
+        '</div>' +
+        '<footer class="page-foot"><span>VOYAGE JOURNAL</span><span>FIN</span></footer>' +
+      '</article>' +
+    '</section>';
+  }
+
   function viewHTML(view, vi) {
     switch (view.kind) {
       case 'cover': return coverHTML(vi);
       case 'overview': return overviewHTML(vi);
       case 'day': return dayHTML(view, vi);
       case 'cont': return contHTML(view, vi);
+      case 'closing': return closingHTML(vi);
       default: return '';
     }
   }
@@ -570,12 +599,14 @@
       const v = state.views[i]; if (!v) return '';
       if (v.kind === 'cover') return '표지';
       if (v.kind === 'overview') return '목차 · 동선';
+      if (v.kind === 'closing') return 'FIN · 마무리';
       return 'DAY ' + pad2(v.day + 1) + (v.kind === 'cont' ? ' · 계속' : '');
     }
     const s = flattenSteps()[i]; if (!s) return '';
     const v = state.views[s.view];
     if (v.kind === 'cover') return '표지';
     if (v.kind === 'overview') return '목차 · 동선';
+    if (v.kind === 'closing') return 'FIN · 마무리';
     return 'DAY ' + pad2(v.day + 1) + (v.kind === 'cont' ? ' · 계속' : (s.side === 1 ? ' · 사진' : ''));
   }
   function renderDots(total, cur) {
@@ -604,6 +635,7 @@
     let text = '';
     if (v.kind === 'cover') text = state.trip.kicker || seasonKicker(state.trip.days);
     else if (v.kind === 'overview') text = 'CONTENTS · ROUTE MAP';
+    else if (v.kind === 'closing') text = 'FIN · END OF JOURNEY';
     else { const day = state.trip.days[v.day]; text = 'DAY ' + pad2(v.day + 1) + (day ? ' · ' + u.dateShort(day.date) : ''); }
     topChapter.textContent = text;
   }
@@ -891,7 +923,10 @@
      ------------------------------------------------------------------------ */
   async function renderLibrary() {
     libList.innerHTML = '';
-    if (!state.trips.length) { libList.innerHTML = '<div class="toc-empty">아직 저장된 여행이 없어요.</div>'; return; }
+    if (!state.trips.length) {
+      libList.innerHTML = '<div class="lib-empty"><b>아직 저장된 여행이 없어요.</b><span>아래 <i>＋ 사진 올리고 새 여행 시작</i> 버튼으로 첫 여행을 만들어 보세요.</span></div>';
+      return;
+    }
     for (const t of state.trips) {
       const count = t.days.reduce(function (n, d) { return n + keptPids(d).length; }, 0);
       const row = document.createElement('div');
@@ -937,13 +972,6 @@
     }
     await renderLibrary();
     toast('여행을 지웠어요');
-  }
-  async function showSampleTrip() {
-    let s = await db.get('trips', SAMPLE_ID);
-    if (!s) { await seedSample(); await refreshTrips(); }
-    closeLibrary();
-    await loadTrip(SAMPLE_ID);
-    toast('샘플 여행을 열었어요');
   }
   let libDelConfirmId = null, libDelTimer = null;
 
@@ -1224,12 +1252,18 @@
   function printPhotoCell(p, no) {
     return '<div class="print-cell"><div class="ph"><img src="' + V.photo.src(p) + '" alt=""></div>' + printCap(p, no) + '</div>';
   }
+  function printSig() {
+    if (!state.trip) return '';
+    const t = state.trip;
+    return [t.id, t.updatedAt || 0, state.photos.size, t.days.map(function (d) { return keptPids(d).length; }).join('.')].join(':');
+  }
   function buildPrint() {
     if (!state.trip) return;
     const trip = state.trip; const st = tripStats(trip);
+    const title = esc(trip.title || 'VOYAGE JOURNAL');
     const parts = [];
     const cover = trip.coverPhotoId ? state.photos.get(trip.coverPhotoId) : null;
-    parts.push('<section class="print-page print-cover">' +
+    parts.push('<section class="print-page print-cover' + (cover ? '' : ' no-photo') + '">' +
       (cover ? '<div class="pc-bg"><img src="' + V.photo.src(cover) + '" alt=""></div><div class="pc-shade"></div>' : '') +
       '<div class="pc-content">' +
         '<div class="pc-kicker">' + esc(trip.kicker || seasonKicker(trip.days)) + '</div>' +
@@ -1238,45 +1272,117 @@
         '<div class="pc-foot"><span><b>PERIOD</b>' + esc(displayPeriod(trip)) + '</span><span><b>PLACE</b>' + esc(trip.city || '') + '</span><span><b>JOURNEY</b>' + st.days + '일 · ' + st.photos + '장 · ' + st.places + '곳</span></div>' +
       '</div></section>');
 
-    let pageNo = 1;
+    /* 쪽수 — 01 표지 · 02 목차/동선 · 날짜별 가로 펼침면(+ 이어지는 사진면 6장씩) · 마지막 FIN */
+    let pg = 2;
+    const dayPages = trip.days.map(function (day) {
+      pg += 1;
+      const start = pg;
+      const rest = Math.max(0, keptPids(day).length - 1);
+      const contN = Math.ceil(Math.max(0, rest - 4) / 6);
+      pg += contN;
+      return { start: start, contN: contN };
+    });
+    pg += 1;
+    const finPage = pg;
+
     const tocRows = trip.days.map(function (day, di) {
-      pageNo += 1 + Math.max(1, Math.ceil(Math.max(0, keptPids(day).length - 1 - 4) / 4)) + 0;
-      pageNo += 1;
-      return '<div class="print-toc-row"><span class="n">' + pad2(di + 1) + '</span><span><span class="d">' + u.dateShort(day.date) + ' · DAY ' + (di + 1) + '</span><div class="t">' + esc(day.title || '제목 없는 하루') + '</div></span><span class="p">' + pad2(Math.max(1, pageNo - 1)) + '</span></div>';
+      return '<div class="print-toc-row"><span class="n">' + pad2(di + 1) + '</span><span><span class="d">' + u.dateShort(day.date) + ' · DAY ' + (di + 1) + '</span><div class="t">' + esc(day.title || '제목 없는 하루') + '</div></span><span class="p">' + pad2(dayPages[di].start) + '</span></div>';
     }).join('');
     const route = gpsPhotos().map(function (p, i) {
       return '<li><b>' + pad2(i + 1) + '</b><span>' + esc(p.place || '촬영지') + '<span>' + esc(p.caption || '') + '</span></span></li>';
     }).join('');
-    parts.push('<section class="print-page"><p class="print-eyebrow">CONTENTS</p><h2 class="print-h2">목차</h2>' +
-      (trip.intro ? '<p class="print-intro">' + esc(trip.intro) + '</p>' : '') +
-      '<div class="print-toc">' + tocRows + '</div>' +
-      (route ? '<div class="print-route"><h3>ROUTE · 여행 동선</h3><ol>' + route + '</ol></div>' : '') +
-      '<div class="print-stats"><div><b>' + st.days + '</b><span>DAYS</span></div><div><b>' + st.photos + '</b><span>PHOTOS</span></div><div><b>' + st.places + '</b><span>PLACES</span></div></div></section>');
+
+    parts.push('<section class="print-page print-contents">' +
+      '<div class="ps-spread">' +
+        '<article class="ps-half ps-left print-ov">' +
+          '<p class="print-eyebrow">CONTENTS</p><h2 class="print-h2">목차</h2>' +
+          (trip.intro ? '<p class="print-intro">' + esc(trip.intro) + '</p>' : '') +
+          '<div class="print-toc">' + tocRows + '</div>' +
+          '<div class="print-stats"><div><b>' + st.days + '</b><span>DAYS</span></div><div><b>' + st.photos + '</b><span>PHOTOS</span></div><div><b>' + st.places + '</b><span>PLACES</span></div></div>' +
+          '<footer class="print-foot"><span>' + title + '</span><span>CONTENTS</span></footer>' +
+        '</article>' +
+        '<article class="ps-half ps-right print-mapbox">' +
+          '<p class="print-eyebrow">ROUTE MAP</p>' +
+          (route
+            ? '<h3 class="print-route-h">여행 동선</h3><ol class="print-route">' + route + '</ol>'
+            : '<div class="print-map-empty"><b>ROUTE MAP</b>GPS 정보가 있는 사진이 있으면<br>여기에 여행 동선이 그려져요.</div>') +
+          '<p class="ps-mapcap">촬영 위치를 따라 자동으로 그린 동선</p>' +
+          '<footer class="print-foot"><span>ROUTE MAP</span><span>' + pad2(2) + '</span></footer>' +
+        '</article>' +
+      '</div>' +
+    '</section>');
 
     trip.days.forEach(function (day, di) {
       const photos = keptPids(day).map(function (id) { return state.photos.get(id); }).filter(Boolean);
       const hero = photos[0]; const rest = photos.slice(1);
-      parts.push('<section class="print-page"><div class="print-day-head"><span class="print-pill">DAY ' + pad2(di + 1) + '</span><span class="print-day-date">' + u.dateEditorial(day.date) + '</span></div>' +
-        '<h2 class="print-day-title">' + esc(day.title || '') + '</h2>' +
-        (hero ? '<div class="print-hero"><div class="ph"><img src="' + V.photo.src(hero) + '" alt=""></div>' + printCap(hero, state.photoNo.get(hero.id) || 1) + '</div>' : '') +
-        '<div class="print-foot"><span>' + esc(trip.title || 'VOYAGE') + ' · DAY ' + pad2(di + 1) + '</span><span>' + pad2(di + 2) + '</span></div></section>');
-      const groups = rest.length ? u.chunk(rest, rest.length <= 3 ? rest.length : 4) : [[]];
-      groups.forEach(function (group, gi) {
-        parts.push('<section class="print-page"><div class="print-day-head"><span class="print-pill">DAY ' + pad2(di + 1) + '</span><span class="print-day-date">' + (gi === 0 ? 'EDITOR’S NOTE' : 'CONTINUED') + '</span></div>' +
-          (gi === 0 && day.note ? '<p class="print-note">' + esc(day.note) + '</p>' : '') +
-          (group.length ? '<div class="print-grid ' + (group.length === 1 ? 'c1' : 'c2') + '">' + group.map(function (p) { return printPhotoCell(p, state.photoNo.get(p.id) || 1); }).join('') + '</div>' : '<div class="print-grid c1"><p class="print-note" style="font-size:16pt">사진을 더 올리면 이 페이지에 놓여요.</p></div>') +
-          '<div class="print-foot"><span>' + esc(trip.title || 'VOYAGE') + ' · DAY ' + pad2(di + 1) + '</span><span>' + pad2(di + 2) + '</span></div></section>');
-      });
+      const dayLabel = 'DAY ' + pad2(di + 1);
+      const shortDate = u.dateShort(day.date);
+      const keptN = keptPids(day).length;
+      parts.push('<section class="print-page print-spread print-day" data-day="' + di + '">' +
+        '<div class="ps-spread">' +
+          '<article class="ps-half ps-left print-opener">' +
+            '<div class="print-day-head"><span class="print-pill">' + dayLabel + '</span><span class="print-day-date">' + u.dateEditorial(day.date) + '</span></div>' +
+            '<h2 class="print-day-title">' + esc(day.title || '') + '</h2>' +
+            (hero ? '<div class="print-hero"><div class="ph"><img src="' + V.photo.src(hero) + '" alt=""></div>' + printCap(hero, state.photoNo.get(hero.id) || 1) + '</div>' : '<div class="print-empty">이 날의 사진을 더 올려보세요</div>') +
+            '<footer class="print-foot"><span>' + title + '</span><span>' + dayLabel + ' — ' + shortDate + '</span></footer>' +
+          '</article>' +
+          '<article class="ps-half ps-right print-gallery">' +
+            '<div class="print-galhead"><span class="print-gal-kicker">EDITOR’S NOTE</span><span class="print-day-date">' + shortDate + '</span></div>' +
+            (day.note ? '<p class="print-note">' + esc(day.note) + '</p>' : '') +
+            (rest.length ? '<div class="print-grid c2">' + rest.slice(0, 4).map(function (p) { return printPhotoCell(p, state.photoNo.get(p.id) || 1); }).join('') + '</div>' : '<div class="print-empty-grid"><span>사진을 더 올리면 이 페이지에 나란히 놓여요</span></div>') +
+            '<footer class="print-foot"><span>' + dayLabel + ' — ' + shortDate + '</span><span>' + keptN + ' PHOTO' + (keptN === 1 ? '' : 'S') + ' · ' + pad2(dayPages[di].start) + '</span></footer>' +
+          '</article>' +
+        '</div>' +
+      '</section>');
+      const more = rest.slice(4);
+      for (let ci = 0; ci * 6 < more.length; ci += 1) {
+        const chunk = more.slice(ci * 6, ci * 6 + 6);
+        parts.push('<section class="print-page print-cont" data-day="' + di + '">' +
+          '<div class="print-day-head"><span class="print-pill">' + dayLabel + '</span><span class="print-day-date">' + u.dateEditorial(day.date) + ' · CONTINUED</span></div>' +
+          '<div class="print-grid ' + (chunk.length === 1 ? 'c1' : (chunk.length <= 4 ? 'c2' : 'c3')) + '">' + chunk.map(function (p) { return printPhotoCell(p, state.photoNo.get(p.id) || 1); }).join('') + '</div>' +
+          '<footer class="print-foot"><span>' + title + ' · ' + dayLabel + ' — ' + shortDate + '</span><span>' + pad2(dayPages[di].start + 1 + ci) + '</span></footer>' +
+        '</section>');
+      }
     });
+
+    /* FIN — 마무리 페이지 (버튼 없이 에디토리얼 마무리) */
+    parts.push('<section class="print-page print-fin">' +
+      '<div class="print-fin-inner">' +
+        '<p class="print-eyebrow">FIN</p>' +
+        '<span class="print-fin-rule" aria-hidden="true"></span>' +
+        '<h2 class="print-fin-title">End of Journey</h2>' +
+        '<p class="print-fin-trip">' + esc(trip.title || '') + '</p>' +
+        '<p class="print-fin-meta">' + esc(displayPeriod(trip) || '') + (trip.city ? ' · ' + esc(trip.city) : '') + '</p>' +
+        '<div class="print-fin-stats"><div><b>' + st.days + '</b><span>DAYS</span></div><div><b>' + st.photos + '</b><span>PHOTOS</span></div><div><b>' + st.places + '</b><span>PLACES</span></div></div>' +
+      '</div>' +
+      '<footer class="print-foot"><span>' + title + '</span><span>FIN · ' + pad2(finPage) + '</span></footer>' +
+    '</section>');
+
     printRoot.innerHTML = parts.join('');
+    printRoot.dataset.sig = printSig();
+  }
+  function waitPrintImages() {
+    const imgs = Array.from(printRoot.querySelectorAll('img'));
+    const decodeOne = function (img) {
+      return new Promise(function (resolve) {
+        let done = false;
+        const fin = function () { if (!done) { done = true; resolve(); } };
+        const afterLoad = function () {
+          if (img.decode) img.decode().then(fin).catch(fin); else fin();
+        };
+        if (img.complete && img.naturalWidth > 0) { afterLoad(); return; }
+        img.addEventListener('load', afterLoad, { once: true });
+        img.addEventListener('error', fin, { once: true });
+        setTimeout(fin, 8000);
+      });
+    };
+    return Promise.all(imgs.map(decodeOne)).then(function () {
+      return new Promise(function (r) { requestAnimationFrame(function () { requestAnimationFrame(r); }); });
+    });
   }
   async function printBook() {
     buildPrint();
-    const imgs = Array.from(printRoot.querySelectorAll('img'));
-    await Promise.all(imgs.map(function (img) {
-      if (img.decode) return img.decode().catch(function () {});
-      return new Promise(function (r) { if (img.complete) r(); else { img.onload = r; img.onerror = r; } });
-    }));
+    await waitPrintImages();
     window.print();
   }
 
@@ -1316,7 +1422,6 @@
     btnPrevSide.addEventListener('click', prev);
     btnNextSide.addEventListener('click', next);
     btnLibrary.addEventListener('click', openLibrary);
-    btnBack.addEventListener('click', openLibrary);
     dots.addEventListener('click', function (e) {
       const b = e.target.closest('[data-step]'); if (!b) return;
       const target = Number(b.dataset.step);
@@ -1337,6 +1442,8 @@
         if (act === 'manage-photos') { openManageSheet(); return; }
         if (act === 'new-trip') { openUploadSheet('new'); return; }
         if (act === 'add-photos') { openUploadSheet('add'); return; }
+        if (act === 'print-book') { printBook(); return; }
+        if (act === 'library') { openLibrary(); return; }
       }
     });
     book.addEventListener('input', function (e) {
@@ -1416,6 +1523,7 @@
       if (keepBtn) { mgSetKeep(keepBtn.dataset.mgKeep); return; }
       const covBtn = e.target.closest('[data-mg-cover]');
       if (covBtn) { mgSetCover(covBtn.dataset.mgCover); return; }
+      if (e.target.closest('#mgAdd')) { closeManageSheet(); openUploadSheet('add'); return; }
       if (e.target.closest('#mgDone')) { closeManageSheet(); return; }
       if (e.target.closest('#aiRun')) { V.ai.startOrResume(); return; }
       if (e.target.closest('#aiKeyOpen')) {
@@ -1451,7 +1559,6 @@
     });
     $('#libNew').addEventListener('click', function () { closeLibrary(); openUploadSheet('new'); });
     $('#libCuration').addEventListener('click', function () { closeLibrary(); openManageSheet(); });
-    $('#libSample').addEventListener('click', showSampleTrip);
     $('#libExport').addEventListener('click', exportCurrentTrip);
     $('#libImport').addEventListener('click', function () { jsonInput.value = ''; jsonInput.click(); });
 
@@ -1508,7 +1615,10 @@
     if (mqDesktop.addEventListener) mqDesktop.addEventListener('change', onModeChange);
     else if (mqDesktop.addListener) mqDesktop.addListener(onModeChange);
     window.addEventListener('resize', function () { if (state.map) { try { state.map.invalidateSize(); } catch (e) {} } });
-    window.addEventListener('beforeprint', buildPrint);
+    window.addEventListener('beforeprint', function () {
+      // printBook()이 이미 이미지까지 준비해 둔 #printRoot 는 그대로 둔다 (다시 그리면 새 img 가 로드되기 전에 인쇄돼 표지가 검게 나온다)
+      if (!printRoot.firstChild || printRoot.dataset.sig !== printSig()) buildPrint();
+    });
   }
 
   function registerSW() {

@@ -22,7 +22,6 @@
   <div id="app">
     <header class="topbar">
       <div class="topbar-left">
-        <button id="btnBack" class="btn-back" type="button" aria-label="여행 목록으로 돌아가기"><span aria-hidden="true">‹</span> 목록</button>
         <button id="btnLibrary" class="brand-btn" type="button" aria-label="여행 목록 열기">
           <span class="brand-mark" aria-hidden="true">✦</span>
           <span class="brand-text">
@@ -94,34 +93,41 @@
       <p class="kicker">ADD PHOTOS</p>
       <h2 class="up-title serif">사진 추가</h2>
       <p class="up-lead">사진은 이 브라우저 안에서만 정리되고, 공개 저장소에는 아무것도 올라가지 않아요.</p>
-      <div class="up-gphoto" id="upGphoto">
-        <div class="upg-head">
-          <span class="upg-ico" aria-hidden="true">🖼️</span>
-          <span class="upg-title"><b>구글 포토 공유 링크</b></span>
-          <span class="upg-sub">공유 링크만 붙여넣으면 날짜별로 사진을 불러와 매거진으로 엮어요</span>
-        </div>
-        <div class="upg-row">
-          <input id="gpUrl" type="url" inputmode="url" autocomplete="off" spellcheck="false" aria-label="구글 포토 공유 링크" placeholder="https://photos.app.goo.gl/…">
-          <button id="gpLoad" class="upg-go" type="button"><span aria-hidden="true">↓</span> 앨범 불러오기</button>
-        </div>
-        <p class="upg-state" id="gpState" role="status" aria-live="polite"></p>
-        <button class="upg-worker-toggle" id="gpWorkerToggle" type="button" aria-expanded="false" aria-controls="gpWorkerPanel">
-          <span>⚙ Cloudflare Worker 주소 <b id="gpWorkerBadge">설정 필요</b></span><span class="upg-caret" aria-hidden="true">▾</span>
-        </button>
-        <div class="upg-worker" id="gpWorkerPanel" hidden>
-          <label class="field"><span>Worker 주소 (한 번 넣으면 이 기기에 저장)</span>
-            <input id="gpWorkerInput" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://voyage-gphotos.내이름.workers.dev"></label>
-          <div class="upg-worker-actions">
-            <button id="gpWorkerSave" class="chip-btn primary" type="button">저장</button>
-            <span class="upg-worker-state" id="gpWorkerState"></span>
+      <div class="up-choices">
+        <section class="up-card" id="upPhoneCard">
+          <div class="up-card-head">
+            <span class="up-card-ico" aria-hidden="true">📷</span>
+            <span class="up-card-title">폰에서 불러오기</span>
+            <span class="up-card-sub">사진·ZIP을 골라 한 장씩 차례로 저장해요</span>
           </div>
-          <p class="upg-worker-help">아직 없다면 저장소 <code>workers/README.md</code>의 <b>1분 붙여넣기</b> 안내로 무료로 만들 수 있어요 — 코드 복사 → Cloudflare Workers 대시보드에 붙여넣기 → Deploy → 주소를 여기에.</p>
-        </div>
+          <button id="upPick" class="up-go" type="button"><span aria-hidden="true">📁</span> 사진 고르기</button>
+        </section>
+        <section class="up-card" id="upGphoto">
+          <div class="up-card-head">
+            <span class="up-card-ico" aria-hidden="true">🖼️</span>
+            <span class="up-card-title">구글 포토 링크</span>
+            <span class="up-card-sub">공유 링크를 붙여넣으면 날짜별로 불러와요</span>
+          </div>
+          <div class="upg-row">
+            <input id="gpUrl" type="url" inputmode="url" autocomplete="off" spellcheck="false" aria-label="구글 포토 공유 링크" placeholder="https://photos.app.goo.gl/…">
+            <button id="gpLoad" class="up-go" type="button"><span aria-hidden="true">↓</span> 불러오기</button>
+          </div>
+          <p class="upg-state" id="gpState" role="status" aria-live="polite"></p>
+          <button class="upg-worker-toggle" id="gpWorkerToggle" type="button" aria-expanded="false" aria-controls="gpWorkerPanel">
+            <span>⚙ Cloudflare Worker 주소 <b id="gpWorkerBadge">설정 필요</b></span><span class="upg-caret" aria-hidden="true">▾</span>
+          </button>
+          <div class="upg-worker" id="gpWorkerPanel" hidden>
+            <label class="field"><span>Worker 주소 (한 번 넣으면 이 기기에 저장)</span>
+              <input id="gpWorkerInput" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://voyage-gphotos.내이름.workers.dev"></label>
+            <div class="upg-worker-actions">
+              <button id="gpWorkerSave" class="chip-btn primary" type="button">저장</button>
+              <span class="upg-worker-state" id="gpWorkerState"></span>
+            </div>
+            <p class="upg-worker-help">아직 없다면 저장소 <code>workers/README.md</code>의 <b>1분 붙여넣기</b> 안내로 무료로 만들 수 있어요 — 코드 복사 → Cloudflare Workers 대시보드에 붙여넣기 → Deploy → 주소를 여기에.</p>
+          </div>
+        </section>
       </div>
-      <div class="up-actions">
-        <button class="up-pick" id="upPick" type="button"><span aria-hidden="true">📷</span> 기기에서 사진 파일 선택</button>
-      </div>
-      <p class="up-note">사진·ZIP 파일 모두 여기서만 처리돼요</p>
+      <p class="up-note">사진·ZIP 파일 모두 이 브라우저 안에서만 처리돼요</p>
     </div>
   </div>
 
@@ -163,7 +169,10 @@
         <button class="mg-tab" id="mgTabOut" data-mg-tab="out" type="button" role="tab" aria-selected="false">제외됨 <b id="mgOutN">0</b>장</button>
       </div>
       <div class="mg-body" id="mgBody"></div>
-      <div class="mg-foot"><button class="mg-done" id="mgDone" type="button">매거진 보기</button></div>
+      <div class="mg-foot">
+        <button class="mg-add" id="mgAdd" type="button"><span aria-hidden="true">＋</span> 사진 추가</button>
+        <button class="mg-done" id="mgDone" type="button">매거진 보기</button>
+      </div>
     </div>
   </div>
 
@@ -177,7 +186,6 @@
       <div class="lib-actions">
         <button class="lib-primary" id="libNew" type="button">＋ 사진 올리고 새 여행 시작</button>
         <button class="lib-wide" id="libCuration" type="button">사진 관리 · 빼기·표지 고르기</button>
-        <button id="libSample" type="button">샘플 여행 보기</button>
         <button id="libExport" type="button">JSON 내보내기</button>
         <button id="libImport" type="button">JSON 불러오기</button>
       </div>
