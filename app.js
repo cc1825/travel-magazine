@@ -714,6 +714,12 @@
       b.classList.toggle('active', i === cur);
       b.setAttribute('aria-selected', i === cur ? 'true' : 'false');
     });
+    // 페이지가 많아 점들이 바를 넘치면(목표 100장 등) 가로로 밀고, 현재 점을 가운데 보이게 한다
+    const act = dots.children[cur];
+    if (act && dots.scrollWidth > dots.clientWidth + 1) {
+      const dr = dots.getBoundingClientRect(), ar = act.getBoundingClientRect();
+      dots.scrollLeft += (ar.left + ar.width / 2) - (dr.left + dr.width / 2);
+    }
   }
   function updateTopChapter() {
     const v = state.views[state.view]; if (!v) return;
@@ -1035,7 +1041,7 @@
     });
   }
   async function extractExif(file) {
-    let lat = null, lng = null, taken = null;
+    let lat = null, lng = null, taken = null, takenFromFile = false;
     if (window.exifr) {
       try {
         const g = await window.exifr.gps(file);
@@ -1053,8 +1059,9 @@
     if (!taken) {
       const lm = file.lastModified ? new Date(file.lastModified) : new Date();
       taken = lm.getFullYear() >= 1990 ? lm : new Date();
+      takenFromFile = true; // EXIF 촬영시각이 없어 파일 수정시각을 쓴 경우 — 중복 판별에 '동시 촬영' 근거로 쓰지 않는다
     }
-    return { lat: lat, lng: lng, taken: taken };
+    return { lat: lat, lng: lng, taken: taken, takenFromFile: takenFromFile };
   }
   async function resizeImage(file, maxSide, quality) {
     let source = null, sw = 0, sh = 0, revoke = null;
@@ -1089,9 +1096,15 @@
     if (revoke) { try { URL.revokeObjectURL(revoke); } catch (e) {} }
     if (source && source.close) { try { source.close(); } catch (e) {} }
     const an = analyzeCanvas(canvas, w, h);
-    const blob = await new Promise(function (resolve, reject) {
-      canvas.toBlob(function (b) { if (b) resolve(b); else reject(new Error('toBlob failed')); }, 'image/jpeg', quality);
-    });
+    let blob = null;
+    try {
+      blob = await new Promise(function (resolve, reject) {
+        canvas.toBlob(function (b) { if (b) resolve(b); else reject(new Error('toBlob failed')); }, 'image/jpeg', quality);
+      });
+    } finally {
+      // iOS Safari 메모리 압박 완화 — 다 쓴 캔버스 버퍼를 즉시 버린다
+      try { canvas.width = 0; canvas.height = 0; } catch (e) {}
+    }
     return { blob: blob, w: w, h: h, an: an };
   }
 
@@ -1107,9 +1120,10 @@
       else setTimeout(resolve, 0);
     });
   }
-  /** 캠버스 → { hash(64bit dHash hex), sharp(라플라시안 분산), bright(평균 0~255), dark/over(비율), ratio(w/h) } */
+  /** 캠버스 → { hash(64bit dHash hex), c4(4x4 RGB 레이아웃 96hex), sharp(라플라시안 분산), bright(평균 0~255), dark/over(비율), ratio(w/h) } */
   function analyzeCanvas(canvas, w, h) {
     let hash = '0000000000000000';
+    let c4 = '';
     let sharp = 0, bright = 128, dark = 0, over = 0;
     let ok = true;
     try {
@@ -1133,6 +1147,22 @@
       const ax = ac.getContext('2d', { willReadFrequently: true });
       ax.drawImage(canvas, 0, 0, aw, ah);
       const ad = ax.getImageData(0, 0, aw, ah).data;
+      // 비슷한 구도(중복 컷) 판별용 컬러 레이아웃 시그니처 — 96px 분석 캔버스를 4×4 칸으로 직접 평균(영역 평균)해 8bit hex 96자로
+      const c4r = new Float64Array(16), c4g = new Float64Array(16), c4b = new Float64Array(16), c4n = new Float64Array(16);
+      for (let yy = 0; yy < ah; yy += 1) {
+        const by = Math.min(3, Math.floor(yy * 4 / ah));
+        for (let xx = 0; xx < aw; xx += 1) {
+          const bi = by * 4 + Math.min(3, Math.floor(xx * 4 / aw));
+          const j0 = (yy * aw + xx) * 4;
+          c4r[bi] += ad[j0]; c4g[bi] += ad[j0 + 1]; c4b[bi] += ad[j0 + 2]; c4n[bi] += 1;
+        }
+      }
+      let chex = '';
+      for (let i = 0; i < 16; i += 1) {
+        const nn = c4n[i] || 1;
+        chex += ('0' + Math.round(c4r[i] / nn).toString(16)).slice(-2) + ('0' + Math.round(c4g[i] / nn).toString(16)).slice(-2) + ('0' + Math.round(c4b[i] / nn).toString(16)).slice(-2);
+      }
+      c4 = chex;
       const gray = new Float32Array(aw * ah);
       let sum = 0, dk = 0, ov = 0;
       for (let i = 0; i < aw * ah; i += 1) {
@@ -1154,9 +1184,10 @@
       sharp = ln ? Math.max(0, lq / ln - meanL * meanL) : 0;
       const n = aw * ah;
       bright = sum / n; dark = dk / n; over = ov / n;
+      hc.width = 0; hc.height = 0; ac.width = 0; ac.height = 0; // 임시 캔버스 버퍼 즉시 해제
     } catch (e) { ok = false; /* canvas taint 등 — 기본값 유지 */ }
     return {
-      hash: hash, sharp: Math.round(sharp), bright: Math.round(bright),
+      hash: hash, c4: c4, sharp: Math.round(sharp), bright: Math.round(bright),
       dark: Math.round(dark * 1000) / 1000, over: Math.round(over * 1000) / 1000,
       ratio: Math.round((w / Math.max(1, h)) * 1000) / 1000, ok: ok
     };
@@ -1177,13 +1208,15 @@
         const c = document.createElement('canvas'); c.width = cw; c.height = ch;
         c.getContext('2d').drawImage(img, 0, 0, cw, ch);
         const an = analyzeCanvas(c, cw, ch);
+        c.width = 0; c.height = 0;
         if (an.ok) return an;
       } catch (e) { /* 썸네일 프록시 실패 → 메타데이터 폴백 */ }
     }
     return gpNoVisAnalysis(p);
   }
   async function analyzePhoto(p) {
-    if (p.an) return p.an;
+    // v7 이전에 저장된 분석값(c4 시그니처 없음)도 한 번 다시 분석해 중복 판별을 강화한다 (noVis 폴백은 재시도 안 함)
+    if (p.an && (p.an.c4 || p.an.noVis)) return p.an;
     if (p.gp) {
       p.an = await analyzeGpPhoto(p);
       markDirtyPhoto(p);
@@ -1205,7 +1238,7 @@
   }
   async function ensureAnalysis(list) {
     for (const p of list) {
-      if (!p.an) await analyzePhoto(p);
+      if (!p.an || !(p.an.c4 || p.an.noVis)) await analyzePhoto(p);
     }
   }
   function qualityFlags(p) {
@@ -1264,23 +1297,95 @@
     if (!trip.curation.filters) trip.curation.filters = { from: '', to: '', region: null, keyword: '' };
     return trip.curation;
   }
+  /** 사용자가 직접 뺀/살린 잠금은 lockSource:'manual', AI 편집장이 건 잠금은 'ai'(구버전 데이터는 lockSource 없음).
+   *  목표 장수를 바꾸면 AI 잠금만 풀고, 직접 만진 잠금은 그대로 존중한다. */
+  function isManualLock(p) {
+    if (!p || !p.lock) return false;
+    if (p.lockSource) return p.lockSource === 'manual';
+    return p.lockReason === 'manual' || p.lockReason === 'dup';
+  }
+  function clearLock(p) { p.lock = null; p.lockReason = null; p.lockGroup = null; p.lockSource = null; }
   function clearLocks(trip) {
-    tripPhotos(trip).forEach(function (p) { p.lock = null; p.lockReason = null; p.lockGroup = null; });
+    tripPhotos(trip).forEach(function (p) { clearLock(p); });
+  }
+  /** AI 편집장이 건 잠금만 해제 — 바뀐 게 있으면 true */
+  function clearAiLocks(trip) {
+    let changed = false;
+    tripPhotos(trip).forEach(function (p) {
+      if (!p.lock || isManualLock(p)) return;
+      clearLock(p); markDirtyPhoto(p); changed = true;
+    });
+    return changed;
+  }
+  /* ---- 같은 구도(중복 컷) 판별 — dHash + 4×4 컬러 레이아웃 시그니처 + 촬영 시각 근접 ---- */
+  const anGridCache = new WeakMap();
+  function anGrid(an) {
+    if (!an || typeof an.c4 !== 'string' || an.c4.length !== 96) return null;
+    let g = anGridCache.get(an);
+    if (g) return g;
+    const r = new Float32Array(16), gg = new Float32Array(16), b = new Float32Array(16), l = new Float32Array(16);
+    for (let i = 0; i < 16; i += 1) {
+      const p = i * 6;
+      r[i] = parseInt(an.c4.slice(p, p + 2), 16) || 0;
+      gg[i] = parseInt(an.c4.slice(p + 2, p + 4), 16) || 0;
+      b[i] = parseInt(an.c4.slice(p + 4, p + 6), 16) || 0;
+      l[i] = 0.299 * r[i] + 0.587 * gg[i] + 0.114 * b[i];
+    }
+    g = { r: r, g: gg, b: b, l: l };
+    anGridCache.set(an, g);
+    return g;
+  }
+  function gridDist(a, b) {
+    let gs = 0, cs = 0;
+    for (let i = 0; i < 16; i += 1) {
+      gs += Math.abs(a.l[i] - b.l[i]);
+      cs += Math.abs(a.r[i] - b.r[i]) + Math.abs(a.g[i] - b.g[i]) + Math.abs(a.b[i] - b.b[i]);
+    }
+    return { g: gs / 16, c: cs / 48 };
+  }
+  /** 두 사진이 사실상 같은 컷인지 — 해시(구도 그라디언트)·컬러 배치·촬영 시각 근접을 함께 본다.
+   *  · 해시만 비슷한 다른 장면(하늘 그라디언트 등)을 중복으로 묶지 않도록 컬러 배치가 비슷할 때만.
+   *  · 같은 순간 연속촬영(30초 이내)은 해시가 조금 멀어도 4×4 컬러·명암 배치가 거의 같으면 같은 컷으로 본다.
+   *    (실제 둔황 앨범 480장 실측: g4<=19 & c4<=19 & 30초 이내일 때 같은 구도 연사만 묶이고 다른 장면 오탐 0)
+   *  · EXIF 시각이 없어 파일 수정시각을 쓴 사진(timeFromFile)끼리는 시각을 근거로 쓰지 않는다. */
+  function anPairDup(a, b, h, dt, relTime) {
+    const ga = anGrid(a.an), gb = anGrid(b.an);
+    if (ga && gb) {
+      const d = gridDist(ga, gb);
+      if (h <= 5 && d.c <= 10) return true;
+      if (relTime && dt <= 120000 && h <= 10 && d.c <= 10) return true;
+      if (relTime && dt <= 30000 && d.g <= 19 && d.c <= 19) return true;
+      return false;
+    }
+    // 시그니처가 없으면(분석 실패·구버전) 해시만으로 보수적으로
+    return (relTime && h <= 10 && dt <= 120000) || h <= 5;
+  }
+  function photoPairDup(a, b) {
+    const ha = a && a.an && a.an.hash, hb = b && b.an && b.an.hash;
+    if (!ha || !hb) return false;
+    const h = hammingHex(ha, hb);
+    const dt = Math.abs(photoTime(a) - photoTime(b));
+    const relTime = !(a.timeFromFile || b.timeFromFile);
+    return anPairDup(a, b, h, dt, relTime);
   }
   function buildDupGroups(photos) {
     const n = photos.length;
     const parent = photos.map(function (_, i) { return i; });
     function find(i) { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; }
     function union(a, b) { const ra = find(a), rb = find(b); if (ra !== rb) parent[rb] = ra; }
+    const times = photos.map(photoTime);
+    const hashes = photos.map(function (p) { return (p.an && p.an.hash) || ''; });
+    const grids = photos.map(function (p) { return anGrid(p.an); });
+    const sf = photos.map(function (p) { return !!p.timeFromFile; });
     for (let i = 0; i < n; i += 1) {
-      const hi = photos[i].an && photos[i].an.hash;
-      if (!hi) continue;
+      if (!hashes[i] && !grids[i]) continue;
       for (let j = i + 1; j < n; j += 1) {
-        const hj = photos[j].an && photos[j].an.hash;
-        if (!hj) continue;
-        const h = hammingHex(hi, hj);
-        const dt = Math.abs(photoTime(photos[i]) - photoTime(photos[j]));
-        if ((h <= 10 && dt <= 120000) || h <= 5) union(i, j);
+        if (!hashes[j] && !grids[j]) continue;
+        const h = (hashes[i] && hashes[j]) ? hammingHex(hashes[i], hashes[j]) : 99;
+        if (h > 10 && !(grids[i] && grids[j])) continue;
+        const dt = Math.abs(times[i] - times[j]);
+        if (!(grids[i] && grids[j]) && !(sf[i] || sf[j]) && h > 5 && dt > 120000) continue;
+        if (anPairDup(photos[i], photos[j], h, dt, !(sf[i] || sf[j]))) union(i, j);
       }
     }
     const buckets = new Map();
@@ -1355,7 +1460,9 @@
     const out = photos.filter(function (p) { return p.cur && p.cur.st === 'out'; });
     const byReason = {};
     out.forEach(function (p) { const r = p.cur.reason || 'manual'; byReason[r] = (byReason[r] || 0) + 1; });
-    return { total: photos.length, kept: photos.length - out.length, out: out.length, byReason: byReason, target: curOf(trip).target, source: curOf(trip).source };
+    const keptPhotos = photos.filter(isKeptPhoto);
+    const missingCaptions = keptPhotos.filter(function (p) { return !String(p.caption || '').trim(); }).length;
+    return { total: photos.length, kept: keptPhotos.length, out: out.length, byReason: byReason, target: curOf(trip).target, source: curOf(trip).source, missingCaptions: missingCaptions };
   }
   async function applyCuration(opts) {
     opts = opts || {};
@@ -1364,7 +1471,8 @@
     const cur = curOf(trip);
     if (opts.target != null) {
       cur.target = Math.max(0, Math.min(999, Number(opts.target) || 0));
-      clearLocks(trip);
+      // 목표 장수를 바꾸면 AI가 걸었던 잠금은 풀고 새 목표대로 다시 고른다 — 사용자가 직접 뺸/살린 잠금은 유지
+      if (clearAiLocks(trip) && cur.source === 'ai') cur.source = 'auto';
     }
     if (opts.clearLocks) clearLocks(trip);
     if (opts.source) cur.source = opts.source;
@@ -1397,7 +1505,8 @@
       const flagCount = function (p) { const f = qualityFlags(p); return (f.shot ? 1 : 0) + (f.exp ? 1 : 0) + (f.blur ? 1 : 0); };
       members.sort(function (a, b) { return (flagCount(a) - flagCount(b)) || (photoScore(b) - photoScore(a)); });
       members.slice(1).forEach(function (m) { outReason.set(m.id, 'dup'); });
-      const lockedKeep = members.find(function (m) { return m.lock === 'keep'; });
+      const lockedKeep = members.find(function (m) { return m.lock === 'keep' && isManualLock(m); })
+        || members.find(function (m) { return m.lock === 'keep'; });
       candidates.push(lockedKeep || members[0]);
     });
     const inGroup = new Set();
@@ -1422,7 +1531,11 @@
       const fr = outReason.get(p.id);
       if (fr === 'date' || fr === 'place') return;
       if (p.lock === 'keep') outReason.delete(p.id);
-      else if (p.lock === 'out') outReason.set(p.id, p.lockReason || 'manual');
+      else if (p.lock === 'out') {
+        // v8: AI가 뺸 컷(lockSource 'ai')은 이미 다른 이유(중복·흔들림·노출 등)로 빠진 사진의 이유를 덮어쓰지 않는다
+        if (p.lockSource === 'ai' && outReason.has(p.id)) return;
+        outReason.set(p.id, p.lockReason || 'manual');
+      }
     });
     all.forEach(function (p) {
       const r = outReason.get(p.id);
@@ -1617,28 +1730,71 @@
     list.sort(function (a, b) { return b.n - a.n; });
     return list;
   }
-  function aiCandidates(trip) {
+  /* ---- ✨ AI 편집장 v8: 목표 장수 정확히 · 배치 처리 · 중복 컷 방지 · 에디터스 노트 ----
+   * · 목표(cur.target)가 45장을 넘거나 전체(0)여도 동작하도록, 후보를 AI_BATCH_MAX(45장) 단위 배치로 나눠
+   *   편집장에게 묻고 배치마다 받은 best·captions·dayTitles·dayNotes 를 합쳐 최종 결과를 만든다.
+   * · 후보 풀은 목표 장수에 비례해 넓힌다(45장 이상). target=0(전체)이면 품질·중복을 통과한 모든 사진. */
+  const AI_BATCH_MAX = 45;
+  function aiEligible(trip) {
     const pool = tripPhotos(trip).filter(function (p) { return p.cur && (p.cur.st === 'keep' || p.cur.reason === 'quota'); });
     pool.sort(function (a, b) { return (photoTime(a) - photoTime(b)) || (photoScore(b) - photoScore(a)); });
-    if (pool.length <= 45) return pool;
-    const picked = pickBalanced(pool.slice().sort(function (a, b) { return photoScore(b) - photoScore(a); }), 45);
+    return pool;
+  }
+  /** 이번 AI 실행이 최종적으로 고를 사진 수 — target=0(전체)이면 통과한 사진 모두 */
+  function aiWantCount(trip, cands) {
+    const cur = curOf(trip);
+    const total = cands ? cands.length : aiEligible(trip).length;
+    return cur.target > 0 ? Math.min(cur.target, total) : total;
+  }
+  function aiCandidates(trip) {
+    const pool = aiEligible(trip);
+    const cur = curOf(trip);
+    if (!cur.target) return pool; // 목표 전체 → 통과한 사진 모두
+    const want = Math.min(cur.target, pool.length);
+    const poolSize = Math.min(pool.length, Math.max(45, Math.ceil(want * 1.5)));
+    if (pool.length <= poolSize) return pool;
+    const picked = pickBalanced(pool.slice().sort(function (a, b) { return photoScore(b) - photoScore(a); }), poolSize);
     picked.sort(function (a, b) { return photoTime(a) - photoTime(b); });
     return picked;
   }
-  function voyageAiPrompt(target, n) {
+  /** 후보를 AI_BATCH_MAX 단위로 나누고, 배치 크기 비율대로 목표 장수를 배분(배분 합 = 정확히 want) */
+  function planAiBatches(cands, want) {
+    const batches = [];
+    for (let i = 0; i < cands.length; i += AI_BATCH_MAX) batches.push(cands.slice(i, i + AI_BATCH_MAX));
+    const total = Math.max(1, cands.length);
+    const quotas = batches.map(function (list) { return Math.floor(want * list.length / total); });
+    let left = want - quotas.reduce(function (a, b) { return a + b; }, 0);
+    const order = batches.map(function (_, i) { return i; }).sort(function (a, b) {
+      const fa = (want * batches[a].length / total) - quotas[a];
+      const fb = (want * batches[b].length / total) - quotas[b];
+      return fb - fa;
+    });
+    for (let k = 0; k < order.length && left > 0; k += 1) {
+      const i = order[k];
+      if (quotas[i] < batches[i].length) { quotas[i] += 1; left -= 1; }
+    }
+    return batches.map(function (list, i) { return { list: list, quota: quotas[i], index: i, count: batches.length }; });
+  }
+  function voyageAiPrompt(target, n, opts) {
+    opts = opts || {};
+    const batch = opts.count > 1;
     return [
       'You are the photo editor of a warm editorial travel magazine (Kinfolk / Cereal mood).',
-      'You will get ' + n + ' candidate travel photos. Before each image there is one JSON text line with its exact id:',
+      (batch
+        ? 'This is batch ' + (opts.index + 1) + ' of ' + opts.count + ' — you will get ' + n + ' candidate travel photos from this batch only.'
+        : 'You will get ' + n + ' candidate travel photos.') + ' Before each image there is one JSON text line with its exact id:',
       '{"id":"p-xxxxxxx","takenAt":"...","gps":"lat,lng","place":"..."}',
       'Choose the best ' + target + ' photos from the candidates and write short Korean copy.',
       'Return ONLY a JSON object in exactly this shape:',
-      '{"title":"...","subtitle":"...","cover":"p-xxxxxxx","best":["p-xxxxxxx", ...],"dayTitles":{"YYYY-MM-DD":"..."},"captions":{"p-xxxxxxx":"..."}}',
+      '{"title":"...","subtitle":"...","cover":"p-xxxxxxx","best":["p-xxxxxxx", ...],"dayTitles":{"YYYY-MM-DD":"..."},"dayNotes":{"YYYY-MM-DD":"..."},"captions":{"p-xxxxxxx":"..."}}',
       'Rules:',
       '- "best" must be an array of exactly ' + target + ' plain id strings taken ONLY from the candidate JSON lines, in magazine order. Never wrap an id in another object here.',
+      '- Never choose two near-identical frames: burst shots or the same pose/composition taken seconds apart — pick ONLY the single best frame of each moment.',
       '- "cover" is one plain id string from "best" (a wide landscape with calm space for a title).',
       '- "title": 2-4 words, English or Korean, evocative, no quotes.',
       '- "subtitle": one short evocative Korean line.',
       '- "dayTitles": one short poetic Korean title per date (YYYY-MM-DD) that has photos.',
+      '- "dayNotes": for EVERY date (YYYY-MM-DD) that has photos, an editor’s note of 2-3 warm, evocative Korean sentences about that day’s mood and flow (<= 160 characters, no emoji, no quotes). It is printed at the top of that day’s EDITOR’S NOTE page, so make it feel like the intro of a magazine chapter.',
       '- "captions" MUST be an object with one entry for EVERY id in "best". Each key must be the exact plain id (for example "p-abc123") with NO "ID:" prefix or quotes; each value is one short warm Korean sentence (no emoji, <= 45 characters).',
       '- Never invent IDs. No markdown, no commentary. Do not omit any caption.'
     ].join('\n');
@@ -1700,7 +1856,7 @@
     }
     let s = String(v == null ? '' : v).trim();
     s = s.replace(/^[\s"'`“”‘’]+|[\s"'`“”‘’]+$/g, '');
-    s = s.replace(/^(?:title|subtitle|caption|text|dayTitle|day_title)\s*[:：]\s*/i, '').trim();
+    s = s.replace(/^(?:title|subtitle|caption|text|dayTitle|day_title|dayNote|day_note|note)\s*[:：]\s*/i, '').trim();
     s = s.replace(/^[\s"'`“”‘’]+|[\s"'`“”‘’]+$/g, '');
     return s;
   }
@@ -1782,7 +1938,7 @@
     }
     return out;
   }
-  /** dayTitles 키를 날짜(점·슬래시·대시 변형) 또는 DAY 1/1 인덱스로 매칭 */
+  /** dayTitles · dayNotes 키를 날짜(점·슬래시·대시 변형) 또는 DAY 1/1 인덱스로 매칭 */
   function aiDayTitleLookup(raw, days) {
     const out = {};
     if (!raw) return out;
@@ -1805,24 +1961,66 @@
     });
     return out;
   }
-  /** 캡션 전용 보조 호출 — 선택된 best ID만 명시해 {"captions":{"id":"..."}} 요청 */
-  async function requestAiCaptions(ids, imgParts) {
-    const parts = [{ text: voyageCaptionPrompt(ids) }];
-    for (const id of ids) {
-      const p = state.photos.get(id);
-      if (!p) continue;
-      const meta = { id: p.id };
-      if (p.takenAt || p.date) meta.takenAt = p.takenAt || p.date;
-      if (p.lat != null && p.lng != null) meta.gps = Number(p.lat).toFixed(4) + ',' + Number(p.lng).toFixed(4);
-      if (p.place) meta.place = p.place;
-      parts.push({ text: JSON.stringify(meta) });
-      const ip = imgParts && imgParts.get(p.id);
-      if (ip) parts.push(ip);
+  /** 캡션 전용 보조 호출 — 선택된 ID만 명시해 {"captions":{"id":"..."}} 요청 (45장 이하 배치로 나눠 전송) */
+  async function requestAiCaptions(ids, imgParts, onProgress) {
+    const out = new Map();
+    let usedModel = '';
+    const chunks = [];
+    for (let i = 0; i < ids.length; i += AI_BATCH_MAX) chunks.push(ids.slice(i, i + AI_BATCH_MAX));
+    for (let ci = 0; ci < chunks.length; ci += 1) {
+      if (onProgress) await onProgress(ci, chunks.length);
+      const chunk = chunks[ci];
+      const parts = [{ text: voyageCaptionPrompt(chunk) }];
+      for (const id of chunk) {
+        const p = state.photos.get(id);
+        if (!p) continue;
+        const meta = { id: p.id };
+        if (p.takenAt || p.date) meta.takenAt = p.takenAt || p.date;
+        if (p.lat != null && p.lng != null) meta.gps = Number(p.lat).toFixed(4) + ',' + Number(p.lng).toFixed(4);
+        if (p.place) meta.place = p.place;
+        parts.push({ text: JSON.stringify(meta) });
+        const ip = imgParts && imgParts.get(p.id);
+        if (ip) parts.push(ip);
+      }
+      const auxOpts = { timeout: 120000 };
+      const data = await geminiJson(parts, auxOpts);
+      if (auxOpts.usedModel) usedModel = auxOpts.usedModel;
+      const m = aiCaptionMap(data && data.captions != null ? data.captions : data);
+      m.forEach(function (v, k) { if (!out.has(k)) out.set(k, v); });
     }
-    const auxOpts = { timeout: 120000 };
-    const data = await geminiJson(parts, auxOpts);
-    return { data: data, usedModel: auxOpts.usedModel };
+    return { captions: out, usedModel: usedModel };
   }
+  /** 에디터스 노트(dayNotes) 전용 보조 호출 — 빠진 날만 모아 텍스트로 묻는다 */
+  function voyageDayNotesPrompt(daysData) {
+    return [
+      'You are the photo editor of a warm editorial travel magazine (Kinfolk / Cereal mood).',
+      'Write a Korean editor’s note ("dayNotes") for each travel day below: 2-3 warm, evocative sentences about the mood and flow of that day (<= 160 characters, no emoji, no quotes).',
+      'Return ONLY JSON in this exact shape: {"dayNotes":{"YYYY-MM-DD":"..."}}',
+      'Days:'
+    ].concat(daysData.map(function (d) { return JSON.stringify(d); })).concat([
+      'Rules: every key must be the exact date (YYYY-MM-DD) above. No markdown, no commentary.'
+    ]).join('\n');
+  }
+  async function requestAiDayNotes(days) {
+    const daysData = days.map(function (d) {
+      const kept = keptPids(d).map(function (id) { return state.photos.get(id); }).filter(Boolean);
+      const places = [];
+      kept.forEach(function (p) { const pl = String(p.place || '').trim(); if (pl && places.indexOf(pl) < 0) places.push(pl); });
+      const caps = kept.map(function (p) { return String(p.caption || '').trim(); }).filter(Boolean).slice(0, 5);
+      const item = { date: d.date, photos: kept.length };
+      if (d.title) item.title = d.title;
+      if (places.length) item.places = places.slice(0, 4);
+      if (caps.length) item.captions = caps;
+      return item;
+    });
+    const opts = { timeout: 120000 };
+    const data = await geminiJson([{ text: voyageDayNotesPrompt(daysData) }], opts);
+    return { data: data, usedModel: opts.usedModel };
+  }
+  /** AI 결과를 여행에 반영한다.
+   *  · 같은 구도(중복 그룹·유사 컷)가 best 에 2장 이상 들어오면 점수 높은 1장만 남기고 빈 자리는 다른 후보로 채운다.
+   *  · dayTitles 와 같은 유연 날짜 매칭으로 dayNotes 도 d.note 에 저장.
+   *  · 캡션이 빠진 사진은 배치 보조 호출로 채운다. */
   async function applyAiResult(res, cands, target, usedModel, opts) {
     opts = opts || {};
     if (!res || typeof res !== 'object') throw { code: 'invalid_json' };
@@ -1834,18 +2032,46 @@
     });
     const capMap = aiCaptionMap(res.captions != null ? res.captions : res.caption);
     const bestEntries = aiBestEntries(res.best != null ? res.best : (res.photos != null ? res.photos : (res.picks != null ? res.picks : [])));
-    const bestMatched = [];
+    const ordered = [];
     const seenBest = new Set();
     bestEntries.forEach(function (ent) {
       const p = candByKey.get(aiIdKey(ent.id));
       if (!p || seenBest.has(p.id)) return;
       seenBest.add(p.id);
-      bestMatched.push(p.id);
+      ordered.push(p);
       if (ent.caption && !capMap.has(aiIdKey(p.id))) capMap.set(aiIdKey(p.id), ent.caption);
     });
-    let best = bestMatched;
-    if (!best.length) throw { code: 'invalid_json' };
+    if (!ordered.length) throw { code: 'invalid_json' };
+    // 1) 같은 구도(중복 그룹 또는 유사 컷)가 2장 이상이면 점수 높은 1장만 남긴다 (같으면 먼저 나온 쪽)
+    const dropped = new Set();
+    for (let i = 0; i < ordered.length; i += 1) {
+      if (dropped.has(i)) continue;
+      for (let j = i + 1; j < ordered.length; j += 1) {
+        if (dropped.has(j)) continue;
+        const a = ordered[i], b = ordered[j];
+        const ga = a.cur && a.cur.group, gb = b.cur && b.cur.group;
+        if (!((ga && gb && ga === gb) || photoPairDup(a, b))) continue;
+        if (photoScore(b) > photoScore(a)) { dropped.add(i); break; } else { dropped.add(j); }
+      }
+    }
+    let best = ordered.filter(function (_, i) { return !dropped.has(i); }).map(function (p) { return p.id; });
+    const dupDropped = ordered.length - best.length;
+    // 2) 목표보다 적으면 남은 후보에서 점수 순으로 채운다(이미 고른 컷과 같은 구도는 피해서)
     const limit = Number(target) || 0;
+    if (limit > 0 && best.length < limit) {
+      const chosen = best.map(function (id) { return state.photos.get(id); }).filter(Boolean);
+      const restPool = cands.filter(function (p) { return best.indexOf(p.id) < 0 && !(p.lock === 'out' && isManualLock(p)); });
+      restPool.sort(function (a, b) { return photoScore(b) - photoScore(a); });
+      for (const p of restPool) {
+        if (best.length >= limit) break;
+        const clash = chosen.some(function (q) {
+          const ga = p.cur && p.cur.group, gb = q.cur && q.cur.group;
+          return (ga && gb && ga === gb) || photoPairDup(p, q);
+        });
+        if (clash) continue;
+        best.push(p.id); chosen.push(p);
+      }
+    }
     if (limit > 0 && best.length > limit) best = best.slice(0, limit);
     const bestSet = new Set(best);
     const cur = curOf(trip);
@@ -1859,12 +2085,39 @@
       const d = trip.days.find(function (day) { return day.date === date; });
       if (d) d.title = dayTitles[date].slice(0, 90);
     });
-    // best 외 사진은 AI 선택에서 제외한다 — target=0(전체)일 때도 45장 후보 밖의 사진이 keep으로 남아
-    // 캡션이 달린 best 사진이 저널 뒤쪽으로 밀리지 않도록 여행 전체 사진에 lock 을 건다.
+    // 에디터스 노트(dayNotes) — dayTitles 와 같은 유연 날짜 매칭으로 d.note 에
+    const dayNotes = aiDayTitleLookup(res.dayNotes != null ? res.dayNotes : res.day_notes, trip.days);
+    let noteN = 0;
+    Object.keys(dayNotes).forEach(function (date) {
+      const d = trip.days.find(function (day) { return day.date === date; });
+      if (d) { d.note = dayNotes[date].slice(0, 240); noteN += 1; }
+    });
+    // 빠진 날이 있으면 노트 전용 보조 호출 1회
+    let noteRetried = false, noteRetryError = '';
+    const daysMissingNote = trip.days.filter(function (d) { return keptPids(d).length > 0 && !String(d.note || '').trim(); });
+    if (daysMissingNote.length) {
+      noteRetried = true;
+      try {
+        if (opts.onNotesRetry) await opts.onNotesRetry(daysMissingNote.length);
+        const nr = await requestAiDayNotes(daysMissingNote);
+        const nd = nr && nr.data;
+        const rawNotes = nd && (nd.dayNotes != null ? nd.dayNotes : nd.day_notes);
+        const more = aiDayTitleLookup(rawNotes, trip.days);
+        Object.keys(more).forEach(function (date) {
+          const d = trip.days.find(function (day) { return day.date === date; });
+          if (d && !String(d.note || '').trim()) { d.note = more[date].slice(0, 240); noteN += 1; }
+        });
+        if (nr && nr.usedModel) usedModel = nr.usedModel;
+      } catch (e) { noteRetryError = (e && e.code) || 'failed'; }
+    }
+    // AI 잠금은 lockSource:'ai' — 목표 장수를 바꾸면 이 잠금만 풀린다. 사용자가 직접 건 잠금(manual)은 건드리지 않는다.
     tripPhotos(trip).forEach(function (p) {
+      if (isManualLock(p)) return;
       const keep = bestSet.has(p.id);
       p.lock = keep ? 'keep' : 'out';
       p.lockReason = keep ? null : 'quota';
+      p.lockSource = 'ai';
+      markDirtyPhoto(p);
     });
     const order = new Map(best.map(function (id, i) { return [id, i]; }));
     trip.days.forEach(function (d) {
@@ -1890,43 +2143,44 @@
     applyCaptionMap(capMap, true);
     let captionRetried = false;
     let captionRetryError = '';
-    if (best.length && (capN === 0 || capN * 2 < best.length)) {
+    const missingCaps = best.filter(function (id) { return !matched.has(id); });
+    if (missingCaps.length) {
       captionRetried = true;
       try {
-        if (opts.onCaptionRetry) await opts.onCaptionRetry();
-        const aux = await requestAiCaptions(best, opts.imgParts);
-        const auxData = aux && aux.data;
-        const auxMap = aiCaptionMap(auxData && auxData.captions != null ? auxData.captions : auxData);
-        applyCaptionMap(auxMap, false);
+        if (opts.onCaptionRetry) await opts.onCaptionRetry(missingCaps.length);
+        const aux = await requestAiCaptions(missingCaps, opts.imgParts, opts.onCaptionProgress);
+        if (aux && aux.captions && aux.captions.size) applyCaptionMap(aux.captions, false);
         if (aux && aux.usedModel) usedModel = aux.usedModel;
       } catch (e) { captionRetryError = (e && e.code) || 'failed'; }
     }
     const coverCand = candByKey.get(aiIdKey(res.cover != null ? res.cover : res.coverId));
     const coverId = (coverCand && bestSet.has(coverCand.id)) ? coverCand.id : best[0];
     if (coverId) trip.coverPhotoId = coverId;
+    const missingAfter = best.filter(function (id) { const p = state.photos.get(id); return p && !String(p.caption || '').trim(); }).length;
     trip.ai = { at: Date.now(), model: usedModel || geminiConfig().model, best: best.slice(), title: trip.title || '', captions: capN,
-      captionTotal: best.length, captionRetried: captionRetried };
+      captionTotal: best.length, captionRetried: captionRetried, dayNotes: noteN, dayNoteRetried: noteRetried, dupDropped: dupDropped };
     if (captionRetryError) trip.ai.captionRetryError = captionRetryError;
-    // applyCuration 이 표지·베스트를 확정하고, saveNow 로 여행(trip.title·subtitle·day.title)과 바뀐 사진(caption)을 IndexedDB 에 저장한 뒤
+    if (noteRetryError) trip.ai.dayNoteRetryError = noteRetryError;
+    // applyCuration 이 표지·베스트를 확정하고, saveNow 로 여행(trip.title·subtitle·day.title·day.note)과 바뀐 사진(caption)을 IndexedDB 에 저장한 뒤
     // renderBook() · renderCurationSheet() 로 화면을 바로 다시 그린다.
     const summary = await applyCuration({});
-    return { bestN: best.length, coverId: coverId, captions: capN, captionRetried: captionRetried,
-      captionRetryError: captionRetryError, saved: !summary || summary.saved !== false,
-      saveError: summary ? (summary.saveError || '') : '' };
+    return { bestN: best.length, coverId: coverId, captions: capN, captionTotal: best.length, missingCaptions: missingAfter,
+      captionRetried: captionRetried, captionRetryError: captionRetryError, dayNotes: noteN, dayNoteRetried: noteRetried,
+      dupDropped: dupDropped, saved: !summary || summary.saved !== false, saveError: summary ? (summary.saveError || '') : '' };
   }
   let aiBusy = false;
   async function runAiCuration() {
     const trip = state.trip;
-    if (!trip || aiBusy) return;
+    if (!trip || aiBusy || fillCapsBusy) return;
     if (!geminiReady()) {
       $('#aiKeyPanel').hidden = false;
       aiNote('Gemini API 키를 먼저 넣어 주세요 — 아래 키 입력에 붙여 넣으면 돼요.', true);
       return;
     }
-    const cur = curOf(trip);
     const cands = aiCandidates(trip);
     if (!cands.length) { aiNote('AI 편집장에게 보여 줄 후보가 없어요.', true); return; }
-    const target = cur.target > 0 ? Math.min(cur.target, cands.length) : Math.min(24, cands.length);
+    const want = aiWantCount(trip, cands);
+    const batches = planAiBatches(cands, want);
     const total = cands.length;
     aiBusy = true;
     const runBtn = $('#aiRun');
@@ -1935,18 +2189,13 @@
     aiNote('후보 ' + total + '장 중 0장 썸네일 준비…', false);
     await nextFrame();
     try {
-      const parts = [{ text: voyageAiPrompt(target, total) }];
+      // 1) 후보 썸네일 준비 — 배치가 여러 개여도 한 번만
       const imgParts = new Map();
       let sentImages = 0;
       let done = 0;
       for (const p of cands) {
-        const meta = { id: p.id };
-        if (p.takenAt || p.date) meta.takenAt = p.takenAt || p.date;
-        if (p.lat != null && p.lng != null) meta.gps = Number(p.lat).toFixed(4) + ',' + Number(p.lng).toFixed(4);
-        if (p.place) meta.place = p.place;
-        parts.push({ text: JSON.stringify(meta) });
         const img = await makeThumbPart(p, 360);
-        if (img) { parts.push(img); imgParts.set(p.id, img); sentImages += 1; }
+        if (img) { imgParts.set(p.id, img); sentImages += 1; }
         done += 1;
         if (done === 1 || done === total || done % 3 === 0) {
           aiNote('후보 ' + total + '장 중 ' + done + '장 썸네일 준비…', false);
@@ -1955,30 +2204,106 @@
         }
       }
       if (!sentImages) throw { code: 'no_thumbs' };
-      aiNote('후보 ' + total + '장 중 ' + sentImages + '장 썸네일을 편집장에게 보내는 중…', false);
-      runBtn.textContent = '✨ AI 편집장이 사진을 보고 있어요…';
-      await nextFrame();
-      const aiOpts = { timeout: 120000 };
-      const res = await geminiJson(parts, aiOpts);
-      const applied = await applyAiResult(res, cands, target, aiOpts.usedModel, {
+
+      // 2) 배치로 편집장 호출 → best·captions·dayTitles·dayNotes 합치기
+      const merged = { title: '', subtitle: '', cover: '', dayTitles: {}, dayNotes: {}, captions: {}, best: [], usedModel: '' };
+      const seenBest = new Set();
+      const mergeDayMap = function (targetObj, rawMap) {
+        if (!rawMap) return;
+        Object.keys(rawMap).forEach(function (date) { if (!targetObj[date]) targetObj[date] = rawMap[date]; });
+      };
+      for (let bi = 0; bi < batches.length; bi += 1) {
+        const b = batches[bi];
+        const multi = batches.length > 1;
+        if (multi) {
+          aiNote('캡션 작성 중 (' + (bi + 1) + '/' + batches.length + ')…', false);
+          runBtn.textContent = '✨ AI 편집장이 사진을 보고 있어요 (' + (bi + 1) + '/' + batches.length + ')…';
+        } else {
+          aiNote('후보 ' + total + '장 중 ' + sentImages + '장 썸네일을 편집장에게 보내는 중…', false);
+          runBtn.textContent = '✨ AI 편집장이 사진을 보고 있어요…';
+        }
+        await nextFrame();
+        const parts = [{ text: voyageAiPrompt(b.quota, b.list.length, { index: bi, count: batches.length }) }];
+        for (const p of b.list) {
+          const meta = { id: p.id };
+          if (p.takenAt || p.date) meta.takenAt = p.takenAt || p.date;
+          if (p.lat != null && p.lng != null) meta.gps = Number(p.lat).toFixed(4) + ',' + Number(p.lng).toFixed(4);
+          if (p.place) meta.place = p.place;
+          parts.push({ text: JSON.stringify(meta) });
+          const ip = imgParts.get(p.id);
+          if (ip) parts.push(ip);
+        }
+        const aiOpts = { timeout: 120000 };
+        const res = await geminiJson(parts, aiOpts);
+        if (!res || typeof res !== 'object') throw { code: 'invalid_json' };
+        if (aiOpts.usedModel) merged.usedModel = aiOpts.usedModel;
+        if (!merged.title) merged.title = aiCleanText(res.title);
+        if (!merged.subtitle) merged.subtitle = aiCleanText(res.subtitle != null ? res.subtitle : res.sub_title);
+        if (!merged.cover) merged.cover = aiIdRaw(res.cover != null ? res.cover : res.coverId);
+        mergeDayMap(merged.dayTitles, aiDayTitleLookup(res.dayTitles != null ? res.dayTitles : res.day_titles, trip.days));
+        mergeDayMap(merged.dayNotes, aiDayTitleLookup(res.dayNotes != null ? res.dayNotes : res.day_notes, trip.days));
+        aiCaptionMap(res.captions != null ? res.captions : res.caption).forEach(function (v, k) { if (!merged.captions[k]) merged.captions[k] = v; });
+        // 이 배치의 best: 응답 id → 이 배치 후보로 매칭 → 부족하면 점수 높은 후보로 채운다(quota 까지)
+        const byKey = new Map(b.list.map(function (p) { return [aiIdKey(p.id), p]; }));
+        const ents = aiBestEntries(res.best != null ? res.best : (res.photos != null ? res.photos : (res.picks != null ? res.picks : [])));
+        const picked = [];
+        const pseen = new Set();
+        ents.forEach(function (ent) {
+          const p = byKey.get(aiIdKey(ent.id));
+          if (!p || pseen.has(p.id)) return;
+          pseen.add(p.id);
+          picked.push(p.id);
+          if (ent.caption && !merged.captions[aiIdKey(p.id)]) merged.captions[aiIdKey(p.id)] = ent.caption;
+        });
+        if (picked.length > b.quota) picked.length = b.quota;
+        if (picked.length < b.quota) {
+          const rest = b.list.filter(function (p) { return picked.indexOf(p.id) < 0; }).sort(function (a, b2) { return photoScore(b2) - photoScore(a); });
+          for (const p of rest) { if (picked.length >= b.quota) break; picked.push(p.id); }
+        }
+        picked.forEach(function (id) { if (!seenBest.has(id)) { seenBest.add(id); merged.best.push(id); } });
+      }
+      // 3) 전체 best 가 목표에 못 미치면 남은 후보에서 점수 순으로 채운다 (중복 방지는 applyAiResult 가 다시 점검)
+      if (merged.best.length < want) {
+        const rest = cands.filter(function (p) { return !seenBest.has(p.id); }).sort(function (a, b) { return photoScore(b) - photoScore(a); });
+        for (const p of rest) { if (merged.best.length >= want) break; seenBest.add(p.id); merged.best.push(p.id); }
+      }
+      if (merged.best.length > want) merged.best.length = want;
+
+      const applied = await applyAiResult(merged, cands, want, merged.usedModel || '', {
         imgParts: imgParts,
-        onCaptionRetry: async function () {
-          aiNote('캡션이 적게 돌아와 선택한 사진만 다시 요청하는 중…', false);
+        onCaptionRetry: async function (n) {
+          aiNote('캡션이 빠진 ' + n + '장만 다시 요청하는 중…', false);
           runBtn.textContent = '✨ 캡션 다시 받는 중…';
+          await nextFrame();
+        },
+        onCaptionProgress: async function (ci, cn) {
+          if (cn > 1) { aiNote('캡션 작성 중 (' + (ci + 1) + '/' + cn + ')…', false); await nextFrame(); }
+        },
+        onNotesRetry: async function (n) {
+          aiNote('에디터스 노트를 ' + n + '일 분 더 쓰는 중…', false);
+          runBtn.textContent = '✨ 에디터스 노트 쓰는 중…';
           await nextFrame();
         }
       });
       const capZero = applied.captions === 0;
+      const partialCap = !capZero && applied.captions < applied.bestN;
       const saveFailed = applied.saved === false;
+      const notePart = applied.dayNotes ? ' · 에디터스 노트 ' + applied.dayNotes + '일' : '';
       if (capZero) {
         aiNote('표지와 ' + applied.bestN + '장은 골랐지만 캡션은 0개만 반영됐어요 (응답 키/형식 불일치)' +
           (saveFailed ? ' · 기기 저장에도 실패했어요 — 새로고침하면 사라질 수 있어요.' : ''), true);
         toast('캡션은 0개만 반영됐어요 — 응답 키/형식 불일치');
+      } else if (partialCap) {
+        const missN = applied.bestN - applied.captions;
+        aiNote('✨ AI 편집장이 표지와 ' + applied.bestN + '장을 골랐고 캡션은 ' + applied.captions + '개만 들어갔어요' + notePart +
+          ' — 빈 캡션 ' + missN + '장은 「빈 캡션 ' + missN + '장 채우기」로 채울 수 있어요.' +
+          (saveFailed ? ' · 기기 저장에도 실패했어요.' : ''), true);
+        toast('✨ AI 편집장이 ' + applied.bestN + '장을 골랐어요 (캡션 ' + applied.captions + '개)');
       } else if (saveFailed) {
         aiNote('✨ AI 편집장이 표지와 ' + applied.bestN + '장, 캡션 ' + applied.captions + '개를 골랐지만 기기 저장에 실패했어요 — 새로고침하면 사라질 수 있어요.', true);
         toast('AI 결과는 화면에 반영됐지만 기기 저장에 실패했어요');
       } else {
-        aiNote('✨ AI 편집장이 표지와 ' + applied.bestN + '장, 캡션 ' + applied.captions + '개를 골랐어요. 마음에 안 드는 컷은 여기서 바꿀 수 있어요.', false);
+        aiNote('✨ AI 편집장이 표지와 ' + applied.bestN + '장, 캡션 ' + applied.captions + '개를 골랐어요' + notePart + '. 마음에 안 드는 컷은 여기서 바꿀 수 있어요.', false);
         toast('✨ AI 편집장이 ' + applied.bestN + '장을 골랐어요');
       }
     } catch (err) {
@@ -1993,6 +2318,84 @@
       aiBusy = false;
       runBtn.disabled = false;
       runBtn.textContent = '✨ AI 편집장으로 베스트 고르기';
+    }
+  }
+  /** 채택된 사진 중 캡션이 빈 사진만 골라 AI 로 채운다 — 목표를 늘렸거나 AI 가 일부 캡션을 빠뜨렸을 때 */
+  let fillCapsBusy = false;
+  async function fillMissingCaptions() {
+    const trip = state.trip;
+    if (!trip || fillCapsBusy || aiBusy) return;
+    if (!geminiReady()) {
+      $('#aiKeyPanel').hidden = false;
+      aiNote('Gemini API 키를 먼저 넣어 주세요 — 아래 키 입력에 붙여 넣으면 돼요.', true);
+      return;
+    }
+    const ids = tripPhotos(trip).filter(function (p) { return isKeptPhoto(p) && !String(p.caption || '').trim(); }).map(function (p) { return p.id; });
+    if (!ids.length) { aiNote('빈 캡션이 없어요 — 채택된 사진 모두 캡션이 있어요.', false); return; }
+    fillCapsBusy = true;
+    const btn = $('#curFillCaps');
+    const runBtn = $('#aiRun');
+    if (btn) btn.disabled = true;
+    if (runBtn) runBtn.disabled = true;
+    const nChunks = Math.ceil(ids.length / AI_BATCH_MAX);
+    aiNote('빈 캡션 ' + ids.length + '장을 채우는 중' + (nChunks > 1 ? ' (1/' + nChunks + ')' : '') + '…', false);
+    await nextFrame();
+    try {
+      const imgParts = new Map();
+      let done = 0;
+      for (const id of ids) {
+        const p = state.photos.get(id);
+        if (p) { const ip = await makeThumbPart(p, 360); if (ip) imgParts.set(id, ip); }
+        done += 1;
+        if (done === 1 || done === ids.length || done % 3 === 0) {
+          aiNote('빈 캡션 ' + ids.length + '장 썸네일 준비 ' + done + ' / ' + ids.length + '…', false);
+          await nextFrame();
+        }
+      }
+      if (!imgParts.size) throw { code: 'no_thumbs' };
+      const aux = await requestAiCaptions(ids, imgParts, async function (ci, cn) {
+        if (cn > 1) { aiNote('빈 캡션 ' + ids.length + '장을 채우는 중 (' + (ci + 1) + '/' + cn + ')…', false); await nextFrame(); }
+      });
+      const map = aux && aux.captions ? aux.captions : new Map();
+      let filled = 0;
+      ids.forEach(function (id) {
+        const p = state.photos.get(id);
+        if (!p) return;
+        const c = aiCaptionFor(map, id);
+        if (!c) return;
+        p.caption = c.slice(0, 140);
+        markDirtyPhoto(p);
+        filled += 1;
+      });
+      const saveRes = await saveNow();
+      renderBook();
+      if (!curationSheet.hidden) renderCurationSheet();
+      const left = ids.length - filled;
+      if (!filled) {
+        aiNote('빈 캡션을 채우지 못했어요 — 응답에서 캡션을 읽지 못했어요 (키·모델 확인).', true);
+        toast('빈 캡션을 채우지 못했어요');
+      } else if (left > 0) {
+        aiNote('빈 캡션 ' + filled + '장을 채웠어요 — ' + left + '장은 아직 비어 있어요.', true);
+        toast('빈 캡션 ' + filled + '장을 채웠어요');
+      } else if (saveRes && saveRes.ok === false) {
+        aiNote('빈 캡션 ' + filled + '장을 채웠지만 기기 저장에 실패했어요 — 새로고침하면 사라질 수 있어요.', true);
+        toast('캡션은 채웠지만 기기 저장에 실패했어요');
+      } else {
+        aiNote('빈 캡션 ' + filled + '장을 모두 채웠어요.', false);
+        toast('빈 캡션 ' + filled + '장을 채웠어요');
+      }
+    } catch (err) {
+      if (err && err.code === 'no_thumbs') {
+        aiNote('사진 썸네일을 읽지 못했어요 — Worker 주소가 올바른지 확인해 주세요.', true);
+      } else {
+        aiNote('빈 캡션을 채우지 못했어요 — ' + geminiError(err), true);
+      }
+      toast('빈 캡션을 채우지 못했어요');
+    } finally {
+      fillCapsBusy = false;
+      if (btn) btn.disabled = false;
+      if (runBtn) runBtn.disabled = false;
+      if (!curationSheet.hidden) renderCurationSheet();
     }
   }
 
@@ -2336,51 +2739,6 @@
     return landscape ? landscape.id : (all[0] ? all[0].id : null);
   }
 
-  async function addProcessedToTrip(trip, processed) {
-    const added = [];
-    const extra = new Map();
-    processed.forEach(function (item) {
-      const img = item.img, meta = item.meta, file = item.file;
-      const date = localDateStr(meta.taken);
-      const photo = {
-        id: uid('p'), tripId: trip.id, blob: img.blob, url: null,
-        date: date, takenAt: meta.taken.toISOString(), lat: meta.lat, lng: meta.lng,
-        caption: '', place: '', w: img.w, h: img.h, name: (file && file.name) || '',
-        an: item.an || (img && img.an) || null
-      };
-      added.push(photo); extra.set(photo.id, photo);
-      let day = trip.days.find(function (d) { return d.date === date; });
-      if (!day) { day = { id: uid('d'), date: date, title: '', note: '', photos: [] }; trip.days.push(day); }
-      day.photos.push(photo.id);
-    });
-    trip.days.sort(function (a, b) { return a.date.localeCompare(b.date); });
-    trip.days.forEach(function (day) { sortDayPhotos(day, extra); });
-
-    const isCurrent = state.trip && state.trip.id === trip.id;
-    if (isCurrent) added.forEach(function (photo) { state.photos.set(photo.id, photo); });
-    await dbPutMany('photos', added);
-    if (!trip.coverPhotoId) {
-      const all = [];
-      trip.days.forEach(function (day) { day.photos.forEach(function (pid) { const p = extra.get(pid) || state.photos.get(pid); if (p) all.push(p); }); });
-      const landscape = all.find(function (p) { return p.w >= p.h; });
-      trip.coverPhotoId = landscape ? landscape.id : (all[0] ? all[0].id : null);
-    }
-    if (trip.periodAuto) trip.period = computePeriod(trip.days);
-    trip.updatedAt = Date.now();
-    return added;
-  }
-
-  async function createTripFromProcessed(processed) {
-    const now = Date.now();
-    const trip = {
-      id: uid('trip'), isSample: false, title: '나의 여행', subtitle: '', period: '', periodAuto: true,
-      city: '', kicker: '', intro: '', coverPhotoId: null, days: [], createdAt: now, updatedAt: now
-    };
-    await addProcessedToTrip(trip, processed);
-    await dbPut('trips', trip);
-    return trip;
-  }
-
   /* ---- ZIP(아이폰 단축어 아카이브) 해제 + 이미지 파일 판별 ---- */
   const IMG_EXT_RE = /\.(jpe?g|png|webp|heic|heif|gif|bmp|tiff?)$/i;
   function isImageFile(f) { return !!f && ((f.type && f.type.indexOf('image/') === 0) || IMG_EXT_RE.test(f.name || '')); }
@@ -2414,6 +2772,26 @@
     }
     return out;
   }
+  /* ---- 로컬 사진 대량 업로드 (v8: iOS Safari 메모리·블로킹 대응) ----
+   * · 사진 한 장을 처리(EXIF → 1200px 리사이즈 → 4×4 시그니처)하자마자 IndexedDB 에 바로 저장하고
+   *   원본 File·리사이즈 Blob 참조를 즉시 버린다 — 200장을 RAM 에 쌓아 두지 않는다.
+   * · 파일 한 장이 멈춰도(아이폰 HEIC 디코딩 등) 전체가 영원히 멈추지 않도록 한 장당 15초 제한을 건다.
+   * · mode==='new' 는 사진이 들어갈 여행 ID 가 먼저 필요해 빈 여행을 먼저 만들고, 성공한 사진이 0장이면 지운다. */
+  const UPLOAD_FILE_TIMEOUT = 15000;
+  /** Promise 에 제한 시간을 건다 — 시간이 지나면 reject, 늦게 끝난 결과는 버린다 */
+  function withTimeout(promise, ms, code) {
+    return new Promise(function (resolve, reject) {
+      let done = false;
+      const timer = window.setTimeout(function () { if (!done) { done = true; reject({ code: code || 'timeout' }); } }, ms);
+      Promise.resolve(promise).then(function (v) {
+        if (done) return; done = true; window.clearTimeout(timer); resolve(v);
+      }, function (e) {
+        if (done) return; done = true; window.clearTimeout(timer); reject(e);
+      });
+    });
+  }
+  // 업로드 진행 상태 — 진행 표시 갱신·한 장씩 저장(메모리 누적 없음) 검증에 쓴다
+  const uploadProbe = { busy: false, total: 0, done: 0, saved: 0, failed: 0, pendingBlobs: 0, peakPending: 0, peakSaved: 0 };
 
   async function handleFiles(fileList, mode, opts) {
     opts = opts || {};
@@ -2438,6 +2816,7 @@
       }
       await nextFrame();
     }
+    raw.length = 0;
     if (!files.length) {
       showBusy(false);
       toast(zipCount ? 'ZIP 안에서 사진을 찾지 못했어요' : '사진 파일만 올릴 수 있어요');
@@ -2446,37 +2825,105 @@
     const MAX = 500;
     if (files.length > MAX) { failed += files.length - MAX; files = files.slice(0, MAX); }
     const n = files.length;
-    const processed = [];
-    for (let i = 0; i < n; i += 1) {
-      setBusy('분석 중 ' + (i + 1) + ' / ' + n + '장 · 중복 묶음 찾는 중…', 0.08 + ((i + 1) / n) * 0.86);
-      try {
-        const meta = await extractExif(files[i]);
-        const img = await resizeImage(files[i], 1200, 0.82);
-        processed.push({ meta: meta, img: img, file: files[i], an: img.an || null });
-      } catch (e) { failed += 1; console.warn('[upload] skipped', files[i] && files[i].name, e); }
-      if (i % 2 === 1) await nextFrame();
+    uploadProbe.busy = true; uploadProbe.total = n; uploadProbe.done = 0; uploadProbe.saved = 0; uploadProbe.failed = 0;
+    uploadProbe.pendingBlobs = 0; uploadProbe.peakPending = 0; uploadProbe.peakSaved = 0;
+    // 사진이 들어갈 여행 — mode==='new' 는 빈 여행을 먼저 만들어 ID 를 확보한다 (0장 성공 시 삭제)
+    let trip = null, createdNew = false;
+    if (mode === 'new') {
+      const now = Date.now();
+      trip = { id: uid('trip'), isSample: false, title: '나의 여행', subtitle: '', period: '', periodAuto: true,
+        city: '', kicker: '', intro: '', coverPhotoId: null, days: [], createdAt: now, updatedAt: now };
+      createdNew = true;
+      await dbPut('trips', trip);
+    } else {
+      trip = state.trip;
     }
-    if (!processed.length) {
+    if (!trip) { uploadProbe.busy = false; showBusy(false); return; }
+    if (!trip.days) trip.days = [];
+    const addedIds = [];
+    const light = new Map(); // 정렬용 경량 메타만 남긴다: id → { takenAt }
+    let firstLandscapeId = null;
+    try {
+      for (let i = 0; i < n; i += 1) {
+        const f = files[i];
+        setBusy('분석 중 ' + (i + 1) + ' / ' + n + '장 · 중복 묶음 찾는 중…', 0.08 + ((i + 1) / n) * 0.86);
+        try {
+          const out = await withTimeout((async function () {
+            const meta = await extractExif(f);
+            const img = await resizeImage(f, 1200, 0.82);
+            return { meta: meta, img: img };
+          })(), UPLOAD_FILE_TIMEOUT, 'timeout');
+          uploadProbe.pendingBlobs += 1;
+          if (uploadProbe.pendingBlobs > uploadProbe.peakPending) uploadProbe.peakPending = uploadProbe.pendingBlobs;
+          const meta = out.meta, img = out.img;
+          const date = localDateStr(meta.taken);
+          const photo = {
+            id: uid('p'), tripId: trip.id, blob: img.blob, url: null,
+            date: date, takenAt: meta.taken.toISOString(), lat: meta.lat, lng: meta.lng,
+            caption: '', place: '', w: img.w, h: img.h, name: (f && f.name) || '',
+            an: img.an || null
+          };
+          if (meta.takenFromFile) photo.timeFromFile = true;
+          const pid = photo.id;
+          let day = trip.days.find(function (d) { return d.date === date; });
+          if (!day) { day = { id: uid('d'), date: date, title: '', note: '', photos: [] }; trip.days.push(day); }
+          day.photos.push(pid);
+          light.set(pid, { takenAt: photo.takenAt });
+          await dbPut('photos', photo); // 구조화 복제로 저장되므로 이 blob 참조를 오래 들고 있지 않는다
+          photo.blob = null; img.blob = null; out.img = null;
+          if (!firstLandscapeId && photo.w >= photo.h) firstLandscapeId = pid;
+          addedIds.push(pid);
+          uploadProbe.saved = addedIds.length;
+          if (uploadProbe.saved > uploadProbe.peakSaved) uploadProbe.peakSaved = uploadProbe.saved;
+          uploadProbe.pendingBlobs -= 1;
+        } catch (e) {
+          failed += 1;
+          console.warn('[upload] skipped', f && f.name, e);
+        }
+        uploadProbe.done = i + 1;
+        uploadProbe.failed = failed;
+        files[i] = null; // 원본 File 참조 즉시 해제
+        if (i % 2 === 1) await nextFrame();
+      }
+    } finally {
+      uploadProbe.busy = false;
+      uploadProbe.pendingBlobs = 0;
+    }
+    if (!addedIds.length) {
+      if (createdNew) { try { await dbDel('trips', trip.id); } catch (e) {} }
       showBusy(false);
       toast('사진을 읽지 못했어요. 다른 사진으로 다시 시도해 주세요.');
       return;
     }
+    // 날짜순 정렬 + 표지 + 기간 — 방금 넣은 사진은 경량 메타(takenAt)만으로 정렬한다
+    trip.days.sort(function (a, b) { return a.date.localeCompare(b.date); });
+    const addedSet = new Set(addedIds);
+    trip.days.forEach(function (day) {
+      if (!day.photos.some(function (id) { return addedSet.has(id); })) return;
+      sortDayPhotos(day, light);
+    });
+    if (!trip.coverPhotoId) trip.coverPhotoId = firstLandscapeId || addedIds[0];
+    if (trip.periodAuto) trip.period = computePeriod(trip.days);
+    trip.updatedAt = Date.now();
     setBusy('선별하고 매거진을 엮는 중…', 0.96);
     await nextFrame();
     const failedTotal = failed + (opts.extraFailed || 0);
     const failedNote = failedTotal ? ' (' + failedTotal + '장은 읽지 못했어요)' : '';
     try {
-      let trip;
+      await dbPut('trips', trip);
+      let sum;
       if (mode === 'new') {
-        trip = await createTripFromProcessed(processed);
         await loadTrip(trip.id);
         state.view = 0; state.side = 0;
+        const cur = curOf(trip);
+        sum = await applyCuration({ target: cur.target });
       } else {
-        await addProcessedToTrip(state.trip, processed);
-        trip = state.trip;
+        // 현재 여행 메모리 상태에 방금 저장한 사진을 합류시킨다 (days/cover 는 trip===state.trip 에 이미 반영)
+        for (const pid of addedIds) {
+          try { const p = await dbGet('photos', pid); if (p) state.photos.set(p.id, p); } catch (e) {}
+        }
+        sum = await applyCuration({});
       }
-      const cur = curOf(trip);
-      const sum = await applyCuration(mode === 'new' ? { target: cur.target } : {});
       showBusy(false);
       if (mode !== 'new') {
         const first = tripPhotos(trip).find(isKeptPhoto);
@@ -2484,16 +2931,16 @@
       } else {
         applyNavigation(null);
       }
-      if (processed.length > 0) openCurationSheet();
+      if (addedIds.length > 0) openCurationSheet();
       else renderBook();
-      const keptNow = sum ? sum.kept : processed.length;
+      const keptNow = sum ? sum.kept : addedIds.length;
       const outNow = sum ? sum.out : 0;
-      if (processed.length > 3 && outNow) {
-        toast(processed.length + '장을 분석했어요 — ' + keptNow + '장 채택 · ' + outNow + '장 제외' + failedNote);
+      if (addedIds.length > 3 && outNow) {
+        toast(addedIds.length + '장을 분석했어요 — ' + keptNow + '장 채택 · ' + outNow + '장 제외' + failedNote);
       } else if (mode === 'new') {
-        toast(processed.length + '장의 사진으로 새 여행을 만들었어요' + failedNote);
+        toast(addedIds.length + '장의 사진으로 새 여행을 만들었어요' + failedNote);
       } else {
-        toast(processed.length + '장을 여행에 더했어요' + failedNote);
+        toast(addedIds.length + '장을 여행에 더했어요' + failedNote);
       }
     } catch (e) {
       console.error('[upload] failed', e);
@@ -2597,7 +3044,7 @@
     const outPhotos = [];
     for (const id of ids) {
       const p = state.photos.get(id); if (!p) continue;
-      const o = { id: p.id, url: p.url || null, date: p.date, takenAt: p.takenAt, lat: p.lat, lng: p.lng, caption: p.caption || '', place: p.place || '', w: p.w, h: p.h, name: p.name || '', an: p.an || null, cur: p.cur || null, lock: p.lock || null, lockReason: p.lockReason || null, lockGroup: p.lockGroup || null };
+      const o = { id: p.id, url: p.url || null, date: p.date, takenAt: p.takenAt, lat: p.lat, lng: p.lng, caption: p.caption || '', place: p.place || '', w: p.w, h: p.h, name: p.name || '', an: p.an || null, cur: p.cur || null, lock: p.lock || null, lockReason: p.lockReason || null, lockGroup: p.lockGroup || null, lockSource: p.lockSource || null, timeFromFile: p.timeFromFile || false };
       if (p.blob) { try { o.dataUrl = await blobToDataURL(p.blob); } catch (e) {} }
       outPhotos.push(o);
     }
@@ -2625,7 +3072,7 @@
         const nid = uid('p'); idMap.set(p.id, nid);
         let blob = null;
         if (p.dataUrl) { const res = await fetch(p.dataUrl); blob = await res.blob(); }
-        newPhotos.push({ id: nid, tripId: newId, blob: blob, url: blob ? null : (p.url || null), date: p.date, takenAt: p.takenAt, lat: p.lat, lng: p.lng, caption: p.caption || '', place: p.place || '', w: p.w, h: p.h, name: p.name || '', an: p.an || null, cur: p.cur || null, lock: p.lock || null, lockReason: p.lockReason || null, lockGroup: p.lockGroup || null });
+        newPhotos.push({ id: nid, tripId: newId, blob: blob, url: blob ? null : (p.url || null), date: p.date, takenAt: p.takenAt, lat: p.lat, lng: p.lng, caption: p.caption || '', place: p.place || '', w: p.w, h: p.h, name: p.name || '', an: p.an || null, cur: p.cur || null, lock: p.lock || null, lockReason: p.lockReason || null, lockGroup: p.lockGroup || null, lockSource: p.lockSource || null, timeFromFile: p.timeFromFile || false });
       }
       newTrip.days.forEach(function (d) {
         d.id = uid('d');
@@ -2652,12 +3099,18 @@
     from: $('#curFrom'), to: $('#curTo'), region: $('#curRegion'), keyword: $('#curKeyword'),
     custom: $('#curTargetCustom'), note: $('#aiNote'), hint: $('#aiHint'), state: $('#aiState'),
     keyOpen: $('#aiKeyOpen'), keyPanel: $('#aiKeyPanel'), keyInput: $('#aiKeyInput'), model: $('#aiModelInput'),
-    run: $('#aiRun')
+    run: $('#aiRun'), fillCaps: $('#curFillCaps')
   };
   function aiNote(text, isError) {
     if (!curSheetEls.note) return;
     curSheetEls.note.textContent = text || '';
     curSheetEls.note.className = 'ai-note' + (text ? (isError ? ' is-error' : ' is-ok') : '');
+  }
+  /** 목표 장수를 바꾼 뒤 — 빈 캡션이 생겼으면 채우기 버튼을 안내한다 */
+  function afterTargetCuration(sum) {
+    if (!sum) return;
+    const miss = sum.missingCaptions || 0;
+    if (miss > 0) aiNote('다시 골랐어요 — 빈 캡션 ' + miss + '장은 「빈 캡션 ' + miss + '장 채우기」로 채울 수 있어요.', false);
   }
   function openUploadSheet(mode) {
     if (mode) state.uploadMode = mode;
@@ -2748,7 +3201,12 @@
     const sum = curationSummary(trip);
     const byR = Object.keys(sum.byReason).map(function (k) { return (REASON_LABEL[k] || k) + ' ' + sum.byReason[k]; }).join(' · ');
     curSheetEls.summary.textContent = (cur.target ? '목표 ' + cur.target + '장 · ' : '목표 전체 · ') + '채택 ' + kept.length + '장 · 제외 ' + out.length + '장' +
-      (byR ? ' (' + byR + ')' : '') + ' · ' + (cur.source === 'ai' ? '✨ AI 편집장' : '1단계 자동 선별');
+      (byR ? ' (' + byR + ')' : '') + ' · ' + (cur.source === 'ai' ? '✨ AI 편집장' : '1단계 자동 선별') +
+      (sum.missingCaptions ? ' · 빈 캡션 ' + sum.missingCaptions + '장' : '');
+    if (curSheetEls.fillCaps) {
+      curSheetEls.fillCaps.hidden = !sum.missingCaptions;
+      curSheetEls.fillCaps.textContent = '빈 캡션 ' + sum.missingCaptions + '장 채우기';
+    }
     const presets = [15, 24, 36, 0];
     curationSheet.querySelectorAll('[data-target]').forEach(function (b) {
       b.classList.toggle('active', Number(b.dataset.target) === (cur.target | 0));
@@ -2808,8 +3266,8 @@
     const gid = p.cur.group;
     const group = tripPhotos(state.trip).filter(function (q) { return q.cur && q.cur.group === gid; });
     group.forEach(function (q) {
-      if (q.id === id) { q.lock = 'keep'; q.lockReason = null; q.lockGroup = gid; }
-      else { q.lock = 'out'; q.lockReason = 'dup'; q.lockGroup = gid; }
+      if (q.id === id) { q.lock = 'keep'; q.lockReason = null; q.lockGroup = gid; q.lockSource = 'manual'; }
+      else { q.lock = 'out'; q.lockReason = 'dup'; q.lockGroup = gid; q.lockSource = 'manual'; }
     });
     await applyCuration({});
     toast('같은 구도 중 다른 컷으로 바꿨어요');
@@ -2840,19 +3298,20 @@
     curationSheet.addEventListener('click', function (e) {
       if (e.target === curationSheet || e.target.closest('[data-close]')) { closeCurationSheet(); return; }
       const tbtn = e.target.closest('[data-target]');
-      if (tbtn) { applyCuration({ target: Number(tbtn.dataset.target) }); return; }
+      if (tbtn) { applyCuration({ target: Number(tbtn.dataset.target) }).then(afterTargetCuration); return; }
+      if (e.target.closest('#curFillCaps')) { fillMissingCaptions(); return; }
       const tab = e.target.closest('[data-tab]');
       if (tab) { state.curTab = tab.dataset.tab; renderCurationSheet(); return; }
       const outBtn = e.target.closest('[data-cur-out]');
       if (outBtn) {
         const p = state.photos.get(outBtn.dataset.curOut);
-        if (p) { p.lock = 'out'; p.lockReason = 'manual'; applyCuration({}).then(function () { toast('사진을 뺐어요'); }); }
+        if (p) { p.lock = 'out'; p.lockReason = 'manual'; p.lockSource = 'manual'; applyCuration({}).then(function () { toast('사진을 뺐어요'); }); }
         return;
       }
       const keepBtn = e.target.closest('[data-cur-keep]');
       if (keepBtn) {
         const p = state.photos.get(keepBtn.dataset.curKeep);
-        if (p) { p.lock = 'keep'; p.lockReason = null; applyCuration({}).then(function () { toast('사진을 되살렸어요'); }); }
+        if (p) { p.lock = 'keep'; p.lockReason = null; p.lockSource = 'manual'; applyCuration({}).then(function () { toast('사진을 되살렸어요'); }); }
         return;
       }
       const cmp = e.target.closest('[data-cur-compare]');
@@ -2873,7 +3332,7 @@
       const cur = curOf(state.trip);
       if (t === curSheetEls.custom) {
         const n = Math.max(1, Math.min(999, parseInt(t.value, 10) || 0));
-        if (n) applyCuration({ target: n });
+        if (n) applyCuration({ target: n }).then(afterTargetCuration);
         return;
       }
       if (t === curSheetEls.from) { cur.filters.from = t.value || ''; applyCuration({}); return; }
@@ -3242,6 +3701,8 @@
       state: state, handleFiles: handleFiles, buildPrint: buildPrint,
       applyCuration: applyCuration, curationSummary: curationSummary, curOf: curOf,
       photoScore: photoScore, qualityFlags: qualityFlags, hammingHex: hammingHex, isKeptPhoto: isKeptPhoto,
+      photoPairDup: photoPairDup, buildDupGroups: buildDupGroups, aiCandidates: aiCandidates, aiWantCount: aiWantCount, planAiBatches: planAiBatches,
+      applyAiResult: applyAiResult, runAiCuration: runAiCuration, fillMissingCaptions: fillMissingCaptions, isManualLock: isManualLock, uploadProbe: uploadProbe, withTimeout: withTimeout,
       geminiKeyProblem: geminiKeyProblem, geminiError: geminiError, geminiReady: geminiReady, geminiConfig: geminiConfig,
       geminiModelChain: geminiModelChain, geminiNormModel: geminiNormModel, makeThumbPart: makeThumbPart,
       openCurationSheet: openCurationSheet, openUploadSheet: openUploadSheet, renderCurationSheet: renderCurationSheet,

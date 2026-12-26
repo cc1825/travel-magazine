@@ -154,9 +154,10 @@
         <div class="cur-ai-row">
           <button class="ai-run" id="aiRun" type="button">✨ AI 편집장으로 베스트 고르기</button>
           <button class="chip-btn" id="aiKeyOpen" type="button">🔑 Gemini 키 입력</button>
+          <button class="chip-btn" id="curFillCaps" type="button" hidden>빈 캡션 0장 채우기</button>
           <span class="ai-state" id="aiState" hidden></span>
         </div>
-        <p class="ai-hint" id="aiHint">Gemini API 키를 넣으면 AI 편집장이 <b>표지 1장 · 베스트 컷 · 여행 제목 · 날짜별 소제목 · 사진별 한 줄 캡션</b>까지 골라 줘요. 키가 없어도 무료 1단계 선별은 그대로 동작해요.</p>
+        <p class="ai-hint" id="aiHint">Gemini API 키를 넣으면 AI 편집장이 <b>표지 1장 · 베스트 컷 · 여행 제목 · 날짜별 소제목·에디터스 노트 · 사진별 한 줄 캡션</b>까지 골라 줘요. 키가 없어도 무료 1단계 선별은 그대로 동작해요.</p>
         <div class="ai-key-panel" id="aiKeyPanel" hidden>
           <label class="field"><span>Gemini API 키 (이 기기에만 저장)</span><input id="aiKeyInput" type="password" autocomplete="off" spellcheck="false" placeholder="AIza… 또는 AQ.…"></label>
           <label class="field"><span>모델 (기본 gemini-3.5-flash-lite)</span><input id="aiModelInput" type="text" autocomplete="off" spellcheck="false" list="aiModelList" placeholder="gemini-3.5-flash-lite"></label>
