@@ -482,6 +482,65 @@ figure.photo.flash::after { content: ""; position: absolute; inset: 0; border: 2
 .up-more p { margin: 4px 0 0; line-height: 1.65; padding: 9px 11px; border: 1px dashed var(--line-soft); border-radius: 5px; background: rgba(255, 253, 249, .7); }
 .up-note { margin: 14px 0 0; font-size: 10.5px; color: var(--muted); line-height: 1.5; }
 
+/* ---------- upload sheet — 구글 포토 앨범 링크 (v4) ---------- */
+.up-gphoto {
+  margin: 0 0 13px; padding: 13px 13px 10px; border: 1px solid rgba(191, 91, 58, .38); border-radius: 8px;
+  background: linear-gradient(180deg, #fffdf8 0%, #fbf2e3 100%); box-shadow: 0 16px 34px -26px rgba(120, 60, 20, .6);
+}
+.upg-head { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 8px; margin-bottom: 9px; }
+.upg-ico { font-size: 19px; line-height: 1; flex: none; }
+.upg-title { display: inline-flex; align-items: center; gap: 6px; font-size: 15px; font-weight: 700; color: var(--ink); letter-spacing: -.01em; }
+.upg-title em { font-style: normal; font-size: 8.5px; font-weight: 800; letter-spacing: .12em; color: #fff8ee; background: var(--terra); border-radius: 999px; padding: 2px 6px; }
+.upg-sub { flex: 1 1 100%; margin-left: 27px; font-size: 10.5px; line-height: 1.5; color: var(--muted); }
+.upg-row { display: flex; flex-direction: column; gap: 7px; }
+.upg-row input {
+  width: 100%; min-width: 0; height: 44px; padding: 0 12px; border: 1px solid var(--line); border-radius: 6px; background: #fff;
+  color: var(--ink); font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 13px;
+}
+.upg-row input:focus { outline: none; border-color: var(--terra); box-shadow: 0 0 0 3px rgba(191, 91, 58, .14); }
+.upg-go {
+  height: 44px; border: 1px solid var(--terra); border-radius: 6px; background: var(--terra); color: #fff8ee; font-size: 14px; font-weight: 700;
+  cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px; transition: all .18s ease; white-space: nowrap;
+}
+.upg-go:hover:not(:disabled) { background: var(--terra-deep); border-color: var(--terra-deep); }
+.upg-go:disabled { opacity: .6; cursor: default; }
+.upg-state { margin: 7px 0 0; font-size: 11.5px; line-height: 1.5; color: var(--ink-soft); }
+.upg-state:empty { display: none; }
+.upg-state.is-error { color: #a33a2a; }
+.upg-state.is-ok { color: #3f6b46; }
+.upg-worker-toggle {
+  margin-top: 8px; width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 2px;
+  border: 0; background: none; cursor: pointer; font-size: 11px; font-weight: 600; color: var(--ink-soft); text-align: left;
+}
+.upg-worker-toggle b { font-weight: 700; color: var(--terra-deep); margin-left: 4px; }
+.upg-worker-toggle.is-ready b { color: #3f6b46; }
+.upg-caret { transition: transform .18s ease; }
+.upg-worker-toggle[aria-expanded="true"] .upg-caret { transform: rotate(180deg); }
+.upg-worker { margin-top: 4px; padding: 9px 10px 8px; border: 1px dashed var(--line); border-radius: 6px; background: rgba(255, 253, 249, .8); }
+.upg-worker .field input { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; }
+.upg-worker-actions { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.upg-worker-state { font-size: 10.5px; color: #3f6b46; font-weight: 600; }
+.upg-worker-state.is-error { color: #a33a2a; }
+.upg-worker-help { margin: 7px 0 0; font-size: 10px; line-height: 1.55; color: var(--muted); }
+.upg-worker-help code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 9.5px; background: var(--paper-warm); border-radius: 3px; padding: 1px 4px; }
+@media (min-width: 520px) {
+  .upg-row { flex-direction: row; }
+  .upg-go { flex: none; padding: 0 16px; }
+}
+
+/* curation sheet — 구글 포토(GPS 없음) 안내 */
+.cur-gpnote {
+  margin: 0 0 9px; padding: 8px 10px; border: 1px dashed rgba(191, 91, 58, .38); border-radius: 6px;
+  background: rgba(255, 250, 242, .8); font-size: 11px; line-height: 1.55; color: var(--ink-soft);
+}
+.cur-gpnote b { color: var(--ink); font-weight: 600; }
+
+/* photo sheet — 지도 핀(위도, 경도) 직접 입력 */
+.ps-pin { padding: 2px 0 4px; }
+.ps-pin-row { display: flex; align-items: center; gap: 8px; }
+.ps-pin-row input { flex: 1; min-width: 0; }
+.ps-pin-row .chip-btn { flex: none; white-space: nowrap; }
+
 /* upload modal — shortcut guide teaser */
 .up-shortcut { margin-top: 12px; }
 .up-shortcut-btn {
@@ -843,6 +902,8 @@ figure.photo.flash::after { content: ""; position: absolute; inset: 0; border: 2
   .cur-chip { height: 28px; padding: 0 10px; font-size: 11.5px; }
   .cur-custom input { height: 28px; width: 42px; }
   .cur-body { padding-bottom: 6px; }
+  .upg-row input, .upg-worker .field input { font-size: 16px; }
+  .upg-title { font-size: 15.5px; }
 }
 
 @media (max-width: 360px) {

@@ -65,6 +65,14 @@
       <div class="ps-media"><img id="psImg" alt="선택한 사진"></div>
       <div class="ps-body">
         <div class="ps-meta"><span id="psIndex">PHOTO 01</span><span id="psGps"></span></div>
+        <div class="ps-pin" id="psPin" hidden>
+          <label class="field"><span>지도 핀 — 이 사진에는 위치(GPS)가 없어요 · 구글 지도에서 장소를 길게 눌러 좌표를 붙여넣기</span>
+            <span class="ps-pin-row">
+              <input id="psLatLng" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="위도, 경도  예: 40.1421, 94.6620">
+              <button id="psPinApply" class="chip-btn" type="button">핀 찍기</button>
+            </span>
+          </label>
+        </div>
         <label class="field"><span>장소</span><input id="psPlace" type="text" placeholder="예: The Bund · 外滩" autocomplete="off"></label>
         <label class="field"><span>캡션</span><textarea id="psCaption" rows="2" placeholder="이 순간을 한 줄로 남겨보세요"></textarea></label>
         <label class="field"><span>날짜</span><input id="psDate" type="date"></label>
@@ -86,6 +94,30 @@
       <p class="kicker">IMPORT</p>
       <h2 class="up-title serif">사진 가져오기</h2>
       <p class="up-lead">사진을 하나씩 고를 필요 없어요. 300장까지 그대로 부어 넣으면 《Voyage》가 알아서 <b>기간·장소 필터 → 중복·흔들림 제거 → 베스트 N장</b>을 골라 드려요.</p>
+      <div class="up-gphoto" id="upGphoto">
+        <div class="upg-head">
+          <span class="upg-ico" aria-hidden="true">🖼️</span>
+          <span class="upg-title"><b>구글 포토 앨범 링크</b><em>NEW</em></span>
+          <span class="upg-sub">앨범 링크만 붙여넣으면 날짜별로 사진을 전부 불러와 매거진으로 엮어요</span>
+        </div>
+        <div class="upg-row">
+          <input id="gpUrl" type="url" inputmode="url" autocomplete="off" spellcheck="false" aria-label="구글 포토 앨범 링크" placeholder="https://photos.app.goo.gl/…">
+          <button id="gpLoad" class="upg-go" type="button"><span aria-hidden="true">↓</span> 앨범 불러오기</button>
+        </div>
+        <p class="upg-state" id="gpState" role="status" aria-live="polite"></p>
+        <button class="upg-worker-toggle" id="gpWorkerToggle" type="button" aria-expanded="false" aria-controls="gpWorkerPanel">
+          <span>⚙ Cloudflare Worker 주소 <b id="gpWorkerBadge">설정 필요</b></span><span class="upg-caret" aria-hidden="true">▾</span>
+        </button>
+        <div class="upg-worker" id="gpWorkerPanel" hidden>
+          <label class="field"><span>Worker 주소 (한 번 넣으면 이 기기에 저장)</span>
+            <input id="gpWorkerInput" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://voyage-gphotos.내이름.workers.dev"></label>
+          <div class="upg-worker-actions">
+            <button id="gpWorkerSave" class="chip-btn primary" type="button">저장</button>
+            <span class="upg-worker-state" id="gpWorkerState"></span>
+          </div>
+          <p class="upg-worker-help">아직 없다면 저장소 <code>workers/README.md</code>의 <b>1분 붙여넣기</b> 안내로 무료로 만들 수 있어요 — 코드 복사 → Cloudflare Workers 대시보드에 붙여넣기 → Deploy → 주소를 여기에.</p>
+        </div>
+      </div>
       <div class="up-actions">
         <button class="up-primary up-github" id="upGithub" type="button"><span aria-hidden="true">🐙</span> GitHub 사진함에서 가져오기</button>
         <button class="up-pick" id="upPick" type="button"><span aria-hidden="true">📷</span> 사진첩에서 한꺼번에 고르기</button>
@@ -254,6 +286,7 @@ Accept: application/vnd.github+json</code>
         </div>
         <p class="ai-note" id="aiNote" role="status" aria-live="polite"></p>
       </div>
+      <p class="cur-gpnote" id="curGpNote" hidden></p>
       <div class="cur-tabs" role="tablist">
         <button class="cur-tab active" id="curTabKeep" data-tab="keep" type="button" role="tab" aria-selected="true">채택됨 <b id="curKeepN">0</b>장</button>
         <button class="cur-tab" id="curTabOut" data-tab="out" type="button" role="tab" aria-selected="false">제외된 후보 <b id="curOutN">0</b>장</button>

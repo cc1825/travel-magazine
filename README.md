@@ -9,7 +9,13 @@
 
 1. 처음 열면 **샘플 여행**(2026 Winter · Shanghai & Hangzhou)이 완성된 매거진으로 열립니다.
 2. `＋ 사진 올리기`(또는 표지의 `＋ 내 여행 만들기`)를 누르면 **사진 가져오기** 모달이 열립니다.
-   - **`🐙 GitHub 사진함에서 가져오기` (v3 · 메인)**: 비공개 저장소 `cc1825/travel-photos`(branch `main`, 경로 `trips/`)에 쌓인 여행 사진을 직결로 읽어옵니다. 헤더의 `🐙 GitHub` 버튼으로도 바로 엽니다.
+   - **`🖼️ 구글 포토 앨범 링크` (v4 · 모달 맨 위)**: 구글 포토에서 공유한 앨범 링크(`https://photos.app.goo.gl/…` 또는 `https://photos.google.com/share/…`)를 붙여넣고 **`앨범 불러오기`**를 누르면 앨범 전체를 불러와 `createdTimestamp`로 날짜별 챕터를 자동으로 만듭니다.
+     - 구글 포토 페이지와 사진 주소는 CORS가 막혀 있어서 브라우저만으로는 읽을 수 없습니다. 그래서 이 저장소의 무료 **Cloudflare Worker**(`workers/google-photos-proxy.js`) 하나를 1분 붙여넣기로 배포해 주소를 모달의 `⚙ Cloudflare Worker 주소`에 한 번 저장해 두면 됩니다 → [`workers/README.md`](workers/README.md).
+     - Worker는 `GET /album?url=…`(=title·count·images·nextToken)과 `GET /album?cursor=…`(300장씩 이어 받기), `GET /thumb?url=…&w=400`(썸네일 + CORS 헤더)을 제공합니다. 앨범 링크는 `photos.app.goo.gl`·`photos.google.com`만, 썸네일은 `lh3.googleusercontent.com/pw/…`만 허용합니다.
+     - 사진은 IndexedDB에 바이너리 없이 **메타·URL만** 저장합니다(화면 표시 `=w1600`, 선별 썸네일 `=w400`). 3333장처럼 큰 앨범은 날짜·시간대 균형으로 최대 480장을 골라 분석합니다.
+     - 선별은 Worker `/thumb`을 거친 360px 썸네일로 dHash·선명도를 계산해 1단계 자동 선별이 그대로 동작합니다. 썸네일 프록시가 실패하면 오류 없이 **해상도 기준 안전 폴백**으로 선별합니다.
+     - 구글 포토는 촬영 위치(GPS)를 함께 주지 않아서 사진 편집 시트에 **지도 핀(위도, 경도)** 입력칸이 생깁니다 — 구글 지도에서 장소를 길게 눌러 좌표를 붙여넣으면 동선 지도에 핀으로 찍힙니다. 장소는 캡션처럼 직접 적을 수 있습니다.
+   - **`🐙 GitHub 사진함에서 가져오기` (v3)**: 비공개 저장소 `cc1825/travel-photos`(branch `main`, 경로 `trips/`)에 쌓인 여행 사진을 직결로 읽어옵니다. 헤더의 `🐙 GitHub` 버튼으로도 바로 엽니다.
      - **Fine-grained personal access token**을 하나 만들어 Repository access를 **`Only select repositories: cc1825/travel-photos`**, Permissions를 **`Contents: Read and write`** 로만 주고, 시트의 토큰 칸(`type=password`)에 붙여 넣으면 됩니다.
      - 토큰은 **이 브라우저의 localStorage에만** 저장되고(끝 4자리만 화면에 표시), 공개 저장소에는 절대 올라가지 않습니다. `토큰 지우기`(두 번 눌러 확인)로 언제든 삭제할 수 있습니다.
      - `연결 확인` → `GET /repos/{owner}/{repo}` 와 `trips/` 폴더 목록을 읽어 `trips/{여행폴더}/` 별 사진 장수를 보여 주고, **`이 여행 불러오기`** 한 번으로 비공개 이미지를 `Accept: application/vnd.github.raw+json` 으로 받아와 자동 분석·선별합니다. `trips/` 바로 아래의 루트 사진도 `(루트 사진)`으로 함께 인식합니다.
@@ -55,7 +61,8 @@
 index.html                 앱 셸
 styles.css                 화면 스타일 + @media print (A4 매거진)
 app.js                     모든 기능 (vanilla JS: 분석·선별·AI 편집장·ZIP 해제·GitHub 사진함 포함)
-sw.js                      오프라인 앱 셸 캐시 (voyage-shell-v4)
+sw.js                      오프라인 앱 셸 캐시 (voyage-shell-v5)
+workers/                   Google 포토 앨범 프록시 — google-photos-proxy.js + 1분 배포 README.md
 manifest.webmanifest       PWA 매니페스트
 icons/                     icon.svg · icon-32/180/192/512.png
 vendor/                    leaflet.js · leaflet.css · exifr.full.umd.js · jszip.min.js (로컬 번들)
@@ -70,4 +77,5 @@ assets/sample/             샘플 여행 사진 8장 (WebP)
 - EXIF 파싱 exifr (MIT), ZIP 해제 JSZip (MIT).
 - 글꼴: Cormorant Garamond, Gowun Batang (SIL Open Font License 1.1). 한자(Hanzi/Hanja)는 기기에 있는 CJK 글꼴을 `unicode-range`로만 골라 씁니다(iPhone: Songti SC / PingFang SC).
 - Gemini API와 GitHub API는 사용자가 자기 키/토큰을 넣었을 때만 호출합니다. 둘 다 이 브라우저의 localStorage에만 저장하며, GitHub 토큰은 화면에 끝 4자리만 표시하고 `토큰 지우기`로 언제든 삭제합니다. 토큰은 코드·저장소·URL에 넣지 않습니다.
-- GitHub 사진함 기본 저장소는 비공개 `cc1825/travel-photos` 이며, 이 앱(`cc1825/travel-magazine`)은 공개 저장소입니다.
+- GitHub 사진함 기본 저장소는 비공개 `cc1825/travel-photos` 이며, 이 앱(`cc1825/travel-magazine`)은 공개 저장소입니다. 이 저장소에는 앨범 링크·사진 주소·토큰을 넣지 않습니다(앨범 링크와 Workers 주소는 사용자의 브라우저 localStorage에만 저장).
+- 구글 포토 앨범 프록시 Worker(`workers/google-photos-proxy.js`)는 아무것도 저장하지 않으며, 공개 앨범의 목록과 썸네일만 요청마다 구글에 전달합니다.

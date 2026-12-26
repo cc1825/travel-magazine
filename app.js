@@ -66,6 +66,7 @@
   const photoSheet = $('#photoSheet'), librarySheet = $('#librarySheet');
   const psImg = $('#psImg'), psIndex = $('#psIndex'), psGps = $('#psGps');
   const psPlace = $('#psPlace'), psCaption = $('#psCaption'), psDate = $('#psDate');
+  const psPin = $('#psPin'), psLatLng = $('#psLatLng'), psPinApply = $('#psPinApply');
   const psPrev = $('#psPrev'), psNext = $('#psNext'), psHero = $('#psHero'), psCover = $('#psCover'), psDelete = $('#psDelete');
   const libList = $('#libList');
   const dropOverlay = $('#dropOverlay'), busy = $('#busy'), busyText = $('#busyText'), busyBar = $('#busyBar'), toastEl = $('#toast');
@@ -230,6 +231,11 @@
       return blobUrls.get(p.id);
     }
     return '';
+  }
+  /** 작은 카드(선별 그리드·비교)용 썸네일 — 구글 포토 사진은 =w400 주소가 따로 있다 */
+  function photoThumb(p) {
+    if (p && p.thumbUrl) return p.thumbUrl;
+    return photoSrc(p);
   }
   function markDirtyPhoto(p) { if (p) dirtyPhotos.add(p.id); }
   function scheduleSave() {
@@ -851,6 +857,9 @@
     psPlace.value = p.place || '';
     psCaption.value = p.caption || '';
     psDate.value = p.date || '';
+    const hasGps = p.lat != null && p.lng != null;
+    if (psPin) psPin.hidden = hasGps;
+    if (psLatLng) psLatLng.value = hasGps ? (p.lat + ', ' + p.lng) : '';
     const day = loc ? state.trip.days[loc.dayIndex] : null;
     psPrev.disabled = !loc || loc.index === 0;
     psNext.disabled = !loc || !day || loc.index === day.photos.length - 1;
@@ -860,6 +869,30 @@
     psCover.disabled = isCover;
     psCover.textContent = isCover ? '✓ 표지 사진' : '표지 사진으로';
     resetPsDelete();
+  }
+  /** "40.1421, 94.6620" 같은 좌표 문자열을 위도·경도로 — 구글 지도에서 길게 눌러 복사한 값 */
+  function parseLatLng(text) {
+    const nums = String(text || '').match(/-?\d+(?:\.\d+)?/g) || [];
+    if (nums.length < 2) return null;
+    const lat = parseFloat(nums[0]), lng = parseFloat(nums[1]);
+    if (!isFinite(lat) || !isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
+    return { lat: Math.round(lat * 1e6) / 1e6, lng: Math.round(lng * 1e6) / 1e6 };
+  }
+  async function applyPhotoPin() {
+    const p = state.photos.get(sheetPhotoId);
+    if (!p) return;
+    const pos = parseLatLng(psLatLng.value);
+    if (!pos) {
+      toast('위도, 경도 두 숫자를 넣어 주세요 — 예: 40.1421, 94.6620');
+      psLatLng.focus();
+      return;
+    }
+    p.lat = pos.lat; p.lng = pos.lng;
+    markDirtyPhoto(p);
+    await saveNow();
+    renderBook();
+    populatePhotoSheet();
+    toast('지도에 핀을 찍었어요 — 목차의 동선 지도에 표시돼요');
   }
   function openPhotoSheet(pid) {
     const p = state.photos.get(pid); if (!p) return;
@@ -977,9 +1010,10 @@
   }
   function setBusy(text, pct) { busyText.textContent = text; busyBar.style.width = Math.round((pct || 0) * 100) + '%'; }
 
-  function loadImageEl(url) {
+  function loadImageEl(url, cors) {
     return new Promise(function (resolve, reject) {
       const img = new Image();
+      if (cors) img.crossOrigin = 'anonymous';
       img.onload = function () { resolve(img); };
       img.onerror = function () { reject(new Error('image load failed')); };
       img.src = url;
@@ -1062,6 +1096,7 @@
   function analyzeCanvas(canvas, w, h) {
     let hash = '0000000000000000';
     let sharp = 0, bright = 128, dark = 0, over = 0;
+    let ok = true;
     try {
       const hc = document.createElement('canvas'); hc.width = 9; hc.height = 8;
       const hx = hc.getContext('2d', { willReadFrequently: true });
@@ -1104,15 +1139,41 @@
       sharp = ln ? Math.max(0, lq / ln - meanL * meanL) : 0;
       const n = aw * ah;
       bright = sum / n; dark = dk / n; over = ov / n;
-    } catch (e) { /* canvas taint 등 — 기본값 유지 */ }
+    } catch (e) { ok = false; /* canvas taint 등 — 기본값 유지 */ }
     return {
       hash: hash, sharp: Math.round(sharp), bright: Math.round(bright),
       dark: Math.round(dark * 1000) / 1000, over: Math.round(over * 1000) / 1000,
-      ratio: Math.round((w / Math.max(1, h)) * 1000) / 1000
+      ratio: Math.round((w / Math.max(1, h)) * 1000) / 1000, ok: ok
     };
+  }
+  /** 구글 포토 사진을 캔버스로 못 읽었을 때(Worker 없음·CORS 차단) 안전 폴백: 해상도·비율만 */
+  function gpNoVisAnalysis(p) {
+    const ratio = (p && p.w && p.h) ? Math.round((p.w / p.h) * 1000) / 1000 : 1.33;
+    return { hash: '', sharp: null, bright: null, dark: 0, over: 0, ratio: ratio, noVis: true };
+  }
+  async function analyzeGpPhoto(p) {
+    const base = gpWorkerBase();
+    if (base && p.gp) {
+      try {
+        const img = await loadImageEl(base + '/thumb?url=' + encodeURIComponent(p.gp) + '&w=360', true);
+        const iw = img.naturalWidth || p.w || 360, ih = img.naturalHeight || p.h || 270;
+        const scale = Math.min(1, 720 / Math.max(iw, ih));
+        const cw = Math.max(1, Math.round(iw * scale)), ch = Math.max(1, Math.round(ih * scale));
+        const c = document.createElement('canvas'); c.width = cw; c.height = ch;
+        c.getContext('2d').drawImage(img, 0, 0, cw, ch);
+        const an = analyzeCanvas(c, cw, ch);
+        if (an.ok) return an;
+      } catch (e) { /* 썸네일 프록시 실패 → 메타데이터 폴백 */ }
+    }
+    return gpNoVisAnalysis(p);
   }
   async function analyzePhoto(p) {
     if (p.an) return p.an;
+    if (p.gp) {
+      p.an = await analyzeGpPhoto(p);
+      markDirtyPhoto(p);
+      return p.an;
+    }
     try {
       const img = await loadImageEl(photoSrc(p));
       const iw = img.naturalWidth || p.w || 1, ih = img.naturalHeight || p.h || 1;
@@ -1143,7 +1204,13 @@
   }
   function photoScore(p) {
     const a = p.an || {};
-    if (a.bright == null) return 0;
+    if (a.bright == null) {
+      // 시각 분석 없음(구글 포토 폴백) → 해상도·비율 기반 점수 (픽셀 많은 컷 우선, 파노라마·스크린샷 비율은 감점)
+      const ratio = a.ratio != null ? a.ratio : ((p.w && p.h) ? p.w / p.h : 1.33);
+      const area = Math.sqrt(Math.max(0, (p.w || 0) * (p.h || 0)));
+      const ext = (ratio < 0.55 || ratio > 2.05) ? 0.55 : 1;
+      return Math.round(Math.min(120, area / 45) * ext);
+    }
     const sharpPart = Math.sqrt(Math.max(0, a.sharp || 0)) * 2.2;
     const expPart = Math.max(0, 1 - Math.abs(a.bright - 128) / 128) * 60;
     return sharpPart + expPart - (a.dark || 0) * 150 - (a.over || 0) * 150;
@@ -1973,6 +2040,326 @@
     if (ghEls.token) ghEls.token.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); ghConnect({}); } });
   }
 
+  /* ------------------------------------------------------------------------
+     11-f. Google 포토 앨범 링크 (v4)
+     앨범 링크 → Cloudflare Worker(/album, /album?cursor=, /thumb) → 날짜별 매거진
+     · 3333장처럼 큰 앨범은 날짜·시간대 균형으로 GPHOTO_MAX(480)장을 골라 분석
+     · IndexedDB 에는 사진 바이너리 없이 메타·URL 만 (w1600 표시 / w400 분석)
+     · Worker /thumb 이 막히면 오류 없이 해상도 기반 안전 폴백
+     ------------------------------------------------------------------------ */
+  var GP_LS = 'voyage.gphotos.v1';
+  var GPHOTO_MAX = 480;
+  var GPHOTO_PAGES = 60;
+  var gpBusy = false;
+
+  function gpNormWorker(v) {
+    let s = String(v == null ? '' : v).trim();
+    if (!s) return '';
+    if (!/^https?:\/\//i.test(s)) s = 'https://' + s;
+    s = s.replace(/\/+$/g, '');
+    s = s.replace(/\/(album|thumb|health)$/i, '');
+    return s;
+  }
+  function gpConfig() { const raw = readLS(GP_LS, null) || {}; return { worker: gpNormWorker(raw.worker || '') }; }
+  function gpWorkerBase() { return gpConfig().worker; }
+  function gpWorkerProblem(v) {
+    const s = gpNormWorker(v);
+    if (!s) return 'empty';
+    let u = null;
+    try { u = new URL(s); } catch (e) { u = null; }
+    if (!u || !/^https?:$/.test(u.protocol) || !u.hostname) return 'format';
+    return '';
+  }
+  function gpSaveWorker(v) { const w = gpNormWorker(v); writeLS(GP_LS, w ? { worker: w } : {}); return w; }
+  function gpAlbumUrlProblem(raw) {
+    const s = String(raw == null ? '' : raw).trim();
+    if (!s) return 'empty';
+    let u = null;
+    try { u = new URL(s); } catch (e) { u = null; }
+    if (!u) return 'format';
+    const host = String(u.hostname || '').toLowerCase();
+    if (host === 'photos.app.goo.gl' && u.pathname && u.pathname.length > 1) return '';
+    if (host === 'photos.google.com' && /^\/share\/[^/]+/.test(u.pathname || '')) return '';
+    return 'host';
+  }
+  function gpErrorText(err) {
+    const s = (err && err.status) || 0;
+    const m = (err && err.message) || '';
+    if (s === 0) return 'Worker 주소가 맞는지, 인터넷 연결을 확인해 주세요.';
+    if (s === 400) return '링크를 읽지 못했어요 — 구글 포토 앨범 링크를 다시 복사해 붙여넣어 주세요.';
+    if (s === 404) return 'Worker 주소를 찾을 수 없어요 (404) — Worker 주소를 다시 확인해 주세요.';
+    if (s === 502) return '구글 포토가 응답하지 않아요 — 앨범 링크가 아직 공개 상태인지 확인하고 잠시 뒤 다시 시도해 주세요.';
+    if (s === 500) return 'Worker가 처리하지 못했어요 — 잠시 뒤 다시 시도해 주세요.';
+    return '불러오지 못했어요 (' + s + ')' + (m ? ' — ' + m : '');
+  }
+
+  const gpEls = {
+    url: $('#gpUrl'), load: $('#gpLoad'), state: $('#gpState'),
+    toggle: $('#gpWorkerToggle'), panel: $('#gpWorkerPanel'), badge: $('#gpWorkerBadge'),
+    worker: $('#gpWorkerInput'), save: $('#gpWorkerSave'), wstate: $('#gpWorkerState')
+  };
+  function gpStateMsg(text, isError, isOk) {
+    if (!gpEls.state) return;
+    gpEls.state.textContent = text || '';
+    gpEls.state.className = 'upg-state' + (text ? (isError ? ' is-error' : (isOk ? ' is-ok' : '')) : '');
+  }
+  function gpWorkerMsg(text, isError) {
+    if (!gpEls.wstate) return;
+    gpEls.wstate.textContent = text || '';
+    gpEls.wstate.className = 'upg-worker-state' + (isError ? ' is-error' : '');
+  }
+  function gpToggleWorkerPanel(open) {
+    if (!gpEls.panel) return;
+    const show = open == null ? gpEls.panel.hidden : !!open;
+    gpEls.panel.hidden = !show;
+    gpEls.toggle.setAttribute('aria-expanded', show ? 'true' : 'false');
+    if (show) { gpSyncConfig(); gpEls.worker.focus(); }
+  }
+  function gpSyncConfig() {
+    const base = gpWorkerBase();
+    if (gpEls.worker && document.activeElement !== gpEls.worker) gpEls.worker.value = base;
+    gpEls.badge.textContent = base ? ('연결됨 · ' + base.replace(/^https?:\/\//i, '').replace(/\/.*$/, '')) : '설정 필요';
+    gpEls.toggle.classList.toggle('is-ready', Boolean(base));
+  }
+  function gpSaveWorkerFromInput() {
+    const raw = gpEls.worker.value;
+    const prob = gpWorkerProblem(raw);
+    if (prob === 'empty') { gpWorkerMsg('Worker 주소를 붙여넣어 주세요.', true); gpEls.worker.focus(); return; }
+    if (prob) { gpWorkerMsg('주소 형식이 올라요 — https://…workers.dev 처럼 Worker 주소를 붙여넣어 주세요.', true); return; }
+    const w = gpSaveWorker(raw);
+    gpEls.worker.value = w;
+    gpSyncConfig();
+    gpWorkerMsg('저장했어요 — 이제 앨범 링크만 붙여넣으면 돼요.', false);
+    toast('Worker 주소를 이 기기에 저장했어요');
+    gpToggleWorkerPanel(false);
+  }
+  function gpPushImages(list, out, seen) {
+    (list || []).forEach(function (im) {
+      if (!im || !im.url || seen.has(im.url)) return;
+      seen.add(im.url);
+      out.push({ url: im.url, w: im.width || 0, h: im.height || 0, ts: im.createdTimestamp || 0 });
+    });
+  }
+  async function gpFetchJson(url) {
+    let res;
+    try { res = await fetch(url, { method: 'GET', cache: 'no-store' }); }
+    catch (e) { throw { status: 0, message: 'network' }; }
+    let data = null;
+    try { data = await res.json(); } catch (e) { data = null; }
+    if (!res.ok) throw { status: res.status, message: (data && (data.error || data.message)) || res.statusText || '' };
+    if (!data || !Array.isArray(data.images)) throw { status: res.status || 502, message: 'bad-json' };
+    return data;
+  }
+
+  /** 날짜·시간대 균형으로 max장 샘플링 */
+  function gpHeuristic(im) {
+    const w = im.w || 1200, h = im.h || 900;
+    const ratio = w / Math.max(1, h);
+    const ext = (ratio < 0.55 || ratio > 2.05) ? 0.5 : 1;
+    return Math.sqrt(w * h) * ext;
+  }
+  function gpSampleImages(images, max) {
+    if (images.length <= max) return images.slice();
+    const byDate = new Map();
+    images.forEach(function (im) {
+      const day = im.ts ? localDateStr(new Date(im.ts)) : '0000-00-00';
+      if (!byDate.has(day)) byDate.set(day, []);
+      byDate.get(day).push(im);
+    });
+    const days = Array.from(byDate.keys()).sort();
+    const total = images.length;
+    const quota = new Map();
+    let used = 0;
+    const fracs = [];
+    days.forEach(function (d) {
+      const n = byDate.get(d).length;
+      const exact = max * n / total;
+      const q = Math.floor(exact);
+      quota.set(d, q); used += q; fracs.push({ d: d, f: exact - q });
+    });
+    fracs.sort(function (a, b) { return b.f - a.f; });
+    for (let i = 0; used < max && i < fracs.length; i += 1) {
+      quota.set(fracs[i].d, quota.get(fracs[i].d) + 1); used += 1;
+    }
+    const out = [];
+    days.forEach(function (d) {
+      const q = quota.get(d) || 0;
+      if (!q) return;
+      const list = byDate.get(d).slice().sort(function (a, b) { return gpHeuristic(b) - gpHeuristic(a); });
+      const slots = [[], [], []];
+      list.forEach(function (im) {
+        const h = im.ts ? new Date(im.ts).getHours() : 12;
+        slots[h < 12 ? 0 : (h < 18 ? 1 : 2)].push(im);
+      });
+      const picked = [];
+      let more = true;
+      while (picked.length < q && more) {
+        more = false;
+        for (let s = 0; s < 3; s += 1) {
+          if (!slots[s].length) continue;
+          picked.push(slots[s].shift()); more = true;
+          if (picked.length >= q) break;
+        }
+      }
+      out.push.apply(out, picked);
+    });
+    out.sort(function (a, b) { return (a.ts || 0) - (b.ts || 0); });
+    return out;
+  }
+
+  function gpBuildRecords(images, tripId) {
+    return images.map(function (im) {
+      const d = im.ts ? new Date(im.ts) : new Date();
+      return {
+        id: uid('p'), tripId: tripId,
+        url: im.url + '=w1600', thumbUrl: im.url + '=w400', gp: im.url, src: 'gphotos',
+        blob: null, date: localDateStr(d), takenAt: d.toISOString(), lat: null, lng: null,
+        caption: '', place: '', w: im.w || 0, h: im.h || 0, name: '', an: null
+      };
+    });
+  }
+
+  async function gpAnalyzePhotos(list, label) {
+    const total = list.length;
+    let done = 0, noVis = 0, idx = 0;
+    const lanes = Math.min(6, Math.max(1, total));
+    async function lane() {
+      while (idx < total) {
+        const i = idx; idx += 1;
+        const p = list[i];
+        if (p && !p.an) {
+          try { await analyzePhoto(p); } catch (e) { p.an = gpNoVisAnalysis(p); markDirtyPhoto(p); }
+          if (p.an && p.an.noVis) noVis += 1;
+        }
+        done += 1;
+        if (done % 4 === 0 || done === total) {
+          setBusy(label + ' · ' + done + ' / ' + total + '장', 0.05 + (done / total) * 0.86);
+          await nextFrame();
+        }
+      }
+    }
+    const run = [];
+    for (let k = 0; k < lanes; k += 1) run.push(lane());
+    await Promise.all(run);
+    return noVis;
+  }
+
+  async function gpImportAlbum(images, title, total, linkUrl) {
+    const mode = state.uploadMode || ((state.trip && state.trip.isSample) ? 'new' : 'add');
+    uploadSheet.hidden = true;
+    showBusy(true, '구글 포토 앨범 정리 중…', 0.02);
+    await nextFrame();
+    const picked = gpSampleImages(images, GPHOTO_MAX);
+    picked.sort(function (a, b) { return (a.ts || 0) - (b.ts || 0); });
+    const totalN = total || images.length;
+
+    const now = Date.now();
+    let trip;
+    if (mode === 'new') {
+      trip = {
+        id: uid('trip'), isSample: false, title: (title || '나의 여행'), subtitle: '', period: '', periodAuto: true,
+        city: '', kicker: '', intro: '', coverPhotoId: null, days: [], createdAt: now, updatedAt: now,
+        gpAlbum: { title: title || '', count: totalN, fetched: images.length, sampled: picked.length, url: String(linkUrl || '').slice(0, 300) }
+      };
+    } else {
+      trip = state.trip;
+    }
+    const records = gpBuildRecords(picked, trip.id);
+    records.forEach(function (p) {
+      let day = trip.days.find(function (d) { return d.date === p.date; });
+      if (!day) { day = { id: uid('d'), date: p.date, title: '', note: '', photos: [] }; trip.days.push(day); }
+      day.photos.push(p.id);
+    });
+    trip.days.sort(function (a, b) { return a.date.localeCompare(b.date); });
+    const recMap = new Map(records.map(function (p) { return [p.id, p]; }));
+    trip.days.forEach(function (day) { sortDayPhotos(day, recMap); });
+    if (!trip.coverPhotoId) {
+      const land = records.find(function (p) { return p.w >= p.h && p.w > 0; });
+      trip.coverPhotoId = land ? land.id : (records[0] ? records[0].id : null);
+    }
+    if (trip.periodAuto) trip.period = computePeriod(trip.days);
+    trip.updatedAt = Date.now();
+
+    try {
+      await dbPutMany('photos', records);
+      await dbPut('trips', JSON.parse(JSON.stringify(trip)));
+      if (mode === 'new') {
+        await loadTrip(trip.id);
+      } else {
+        records.forEach(function (p) { state.photos.set(p.id, p); });
+      }
+      const list = records.map(function (r) { return state.photos.get(r.id); }).filter(Boolean);
+      let noVis = 0;
+      if (gpWorkerBase()) noVis = await gpAnalyzePhotos(list, '중복·흔들림 찾는 중');
+      const cur = curOf(state.trip);
+      const sum = await applyCuration(mode === 'new' ? { target: cur.target || CUR_DEFAULT_TARGET } : {});
+      showBusy(false);
+      applyNavigation(null);
+      openCurationSheet();
+      const keptNow = sum ? sum.kept : 0;
+      const outNow = sum ? sum.out : 0;
+      const sampled = picked.length < totalN ? ' (' + totalN + '장 중 ' + picked.length + '장을 날짜별로 고르게 추림)' : '';
+      const fb = (noVis && noVis === list.length) ? ' · 썸네일 분석 없이 해상도 기준으로 추렸어요' : '';
+      toast((title ? ('‘' + title + '’ ') : '') + totalN + '장 앨범' + sampled + ' → ' + keptNow + '장 채택 · ' + outNow + '장 제외' + fb);
+    } catch (e) {
+      console.error('[gphotos] import failed', e);
+      showBusy(false);
+      toast('앨범을 저장하지 못했어요. 다시 시도해 주세요.');
+    }
+  }
+
+  async function gpLoadAlbum() {
+    if (gpBusy || !gpEls.load) return;
+    const raw = gpEls.url.value;
+    const prob = gpAlbumUrlProblem(raw);
+    if (prob === 'empty') { gpStateMsg('구글 포토 앨범 링크를 먼저 붙여넣어 주세요.', true); gpEls.url.focus(); return; }
+    if (prob) { gpStateMsg('구글 포토 앨범 링크가 아니에요 — https://photos.app.goo.gl/… 또는 https://photos.google.com/share/… 링크를 붙여넣어 주세요.', true); return; }
+    const base = gpWorkerBase();
+    if (!base) {
+      gpToggleWorkerPanel(true);
+      gpStateMsg('먼저 Cloudflare Worker 주소를 넣어 주세요 — 아래 설정 칸에 붙여넣고 저장하면 다음부터는 링크만 붙여넣으면 끝!', true);
+      return;
+    }
+    gpBusy = true;
+    gpEls.load.disabled = true;
+    gpEls.load.textContent = '불러오는 중…';
+    gpStateMsg('앨범을 여는 중…', false);
+    try {
+      const seen = new Set();
+      const images = [];
+      let title = '', count = 0, pages = 0;
+      const first = await gpFetchJson(base + '/album?url=' + encodeURIComponent(String(raw).trim()));
+      title = first.title || ''; count = first.count || 0;
+      gpPushImages(first.images, images, seen);
+      let token = first.nextToken || null;
+      while (token && pages < GPHOTO_PAGES) {
+        pages += 1;
+        gpStateMsg('앨범 불러오는 중… ' + images.length + (count ? ' / ' + count : '') + '장', false);
+        gpEls.load.textContent = images.length + (count ? ' / ' + count : '');
+        await nextFrame();
+        const page = await gpFetchJson(base + '/album?cursor=' + encodeURIComponent(token));
+        if (page.title && !title) title = page.title;
+        if (page.count) count = page.count;
+        gpPushImages(page.images, images, seen);
+        token = page.nextToken || null;
+      }
+      if (!images.length) {
+        gpStateMsg('앨범에서 사진을 찾지 못했어요 — 앨범이 공개(링크 공유) 상태인지 확인해 주세요.', true);
+        return;
+      }
+      gpStateMsg((title || '앨범') + ' · ' + (count || images.length) + '장을 불러왔어요 — 날짜별로 정리하는 중…', false, true);
+      gpEls.url.value = '';
+      await gpImportAlbum(images, title, count || images.length, raw);
+      gpStateMsg('');
+    } catch (err) {
+      gpStateMsg(gpErrorText(err), true);
+    } finally {
+      gpBusy = false;
+      gpEls.load.disabled = false;
+      gpEls.load.textContent = '↓ 앨범 불러오기';
+    }
+  }
+
   function pickDefaultCover(trip) {
     const all = [];
     trip.days.forEach(function (day) {
@@ -2311,6 +2698,7 @@
   function openUploadSheet(mode) {
     if (mode) state.uploadMode = mode;
     uploadSheet.hidden = false;
+    if (typeof gpSyncConfig === 'function') gpSyncConfig();
   }
   function closeUploadSheet() { uploadSheet.hidden = true; }
   function openCurationSheet() {
@@ -2367,7 +2755,7 @@
       actions.push('<button class="cur-mini warn" type="button" data-cur-out="' + esc(p.id) + '">빼기</button>');
     }
     return '<div class="cur-card' + (isCover ? ' is-cover' : '') + '" data-cur-card="' + esc(p.id) + '" data-cur-st="' + (isOut ? 'out' : 'keep') + '">' +
-      '<div class="cur-thumb"><img src="' + photoSrc(p) + '" alt="" loading="lazy">' +
+      '<div class="cur-thumb"><img src="' + photoThumb(p) + '" alt="" loading="lazy">' +
         (num ? '<span class="cur-no">' + pad2(num) + '</span>' : '') + badges.join('') + '</div>' +
       '<div class="cur-meta"><span class="cur-when">' + esc(fmtWhen(p)) + '</span></div>' +
       '<div class="cur-actions">' + actions.join('') + '</div>' +
@@ -2382,7 +2770,7 @@
       const keeper = isKeptPhoto(p);
       const label = keeper ? '✓ 채택 중' : (REASON_LABEL[(p.cur && p.cur.reason) || ''] || '후보');
       return '<button class="dup-item' + (keeper ? ' current' : '') + '" type="button" data-cur-swap="' + esc(id) + '"' + (keeper ? ' disabled' : '') + '>' +
-        '<img src="' + photoSrc(p) + '" alt=""><span>· ' + esc(fmtWhen(p)) + ' · ' + esc(label) + '</span></button>';
+        '<img src="' + photoThumb(p) + '" alt=""><span>· ' + esc(fmtWhen(p)) + ' · ' + esc(label) + '</span></button>';
     }).join('');
     return '<div class="dup-compare" data-dup-group="' + esc(gid) + '"><div class="dup-head"><span>같은 구도 ' + ids.length + '장 · 더 나은 컷을 탭해서 교체</span><button class="cur-mini" type="button" data-cur-close-compare="1">닫기</button></div><div class="dup-row">' + items + '</div></div>';
   }
@@ -2413,6 +2801,14 @@
       return '<option value="' + esc(c.key) + '"' + (c.key === selKey ? ' selected' : '') + '>' + esc(c.label) + ' · ' + c.n + '장</option>';
     }).join('');
     curSheetEls.region.disabled = !clusters.length;
+    const gpNote = $('#curGpNote');
+    if (gpNote) {
+      const gpCount3 = photos.filter(function (p) { return p.gp; }).length;
+      const anyGps = photos.some(function (p) { return p.lat != null && p.lng != null; });
+      const showNote = gpCount3 > 0 && !anyGps;
+      gpNote.hidden = !showNote;
+      if (showNote) gpNote.innerHTML = '📍 구글 포토에서 불러온 사진에는 <b>촬영 위치(GPS)</b>가 함께 오지 않아요 — <b>지역</b> 필터는 위치가 있는 사진에만 쓰여요. 사진을 눌러 <b>장소</b>를 적으면 캡션·목차에 그대로 들어가고, 사진 편집 시트의 <b>지도 핀</b>(위도, 경도)에 좌표를 넣으면 동선 지도에 핀으로 찍혀요.';
+    }
     // AI area
     const cfg = geminiConfig();
     const hasKey = Boolean(cfg.key);
@@ -2465,6 +2861,9 @@
     // upload modal
     uploadSheet.addEventListener('click', function (e) {
       if (e.target === uploadSheet || e.target.closest('[data-close]')) { closeUploadSheet(); return; }
+      if (e.target.closest('#gpLoad')) { gpLoadAlbum(); return; }
+      if (e.target.closest('#gpWorkerToggle')) { gpToggleWorkerPanel(); return; }
+      if (e.target.closest('#gpWorkerSave')) { gpSaveWorkerFromInput(); return; }
       if (e.target.closest('#upPick')) {
         const mode = state.uploadMode || ((state.trip && state.trip.isSample) ? 'new' : 'add');
         pickFiles(mode);
@@ -2478,6 +2877,8 @@
         return;
       }
     });
+    if (gpEls.url) gpEls.url.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); gpLoadAlbum(); } });
+    if (gpEls.worker) gpEls.worker.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); gpSaveWorkerFromInput(); } });
     // curation sheet
     curationSheet.addEventListener('click', function (e) {
       if (e.target === curationSheet || e.target.closest('[data-close]')) { closeCurationSheet(); return; }
@@ -2758,6 +3159,8 @@
     psPlace.addEventListener('input', function () { const p = state.photos.get(sheetPhotoId); if (!p) return; p.place = psPlace.value; markDirtyPhoto(p); const loc = findPhotoLocation(p.id); if (loc) syncTocDay(loc.dayIndex); scheduleSave(); });
     psCaption.addEventListener('input', function () { const p = state.photos.get(sheetPhotoId); if (!p) return; p.caption = psCaption.value; markDirtyPhoto(p); scheduleSave(); });
     psDate.addEventListener('change', function () { const p = state.photos.get(sheetPhotoId); if (!p) return; changePhotoDate(p, psDate.value); });
+    if (psPinApply) psPinApply.addEventListener('click', applyPhotoPin);
+    if (psLatLng) psLatLng.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); applyPhotoPin(); } });
     psPrev.addEventListener('click', function () { const p = state.photos.get(sheetPhotoId); if (p) movePhotoOrder(p, -1); });
     psNext.addEventListener('click', function () { const p = state.photos.get(sheetPhotoId); if (p) movePhotoOrder(p, 1); });
     psHero.addEventListener('click', function () { const p = state.photos.get(sheetPhotoId); if (p) makeHero(p); });
@@ -2896,7 +3299,10 @@
       geminiKeyProblem: geminiKeyProblem, geminiError: geminiError, geminiReady: geminiReady, geminiConfig: geminiConfig,
       openCurationSheet: openCurationSheet, openUploadSheet: openUploadSheet, renderCurationSheet: renderCurationSheet,
       ghConfig: ghConfig, ghReady: ghReady, ghTokenProblem: ghTokenProblem, ghErrorText: ghErrorText,
-      ghFoldersList: function () { return ghFolders; }, openGithubSheet: openGithubSheet, openShortcutSheet: openShortcutSheet
+      ghFoldersList: function () { return ghFolders; }, openGithubSheet: openGithubSheet, openShortcutSheet: openShortcutSheet,
+      gpConfig: gpConfig, gpWorkerBase: gpWorkerBase, gpSaveWorker: gpSaveWorker, gpAlbumUrlProblem: gpAlbumUrlProblem,
+      gpErrorText: gpErrorText, gpLoadAlbum: gpLoadAlbum, gpSampleImages: gpSampleImages, gpAnalyzePhotos: gpAnalyzePhotos,
+      photoThumb: photoThumb, analyzePhoto: analyzePhoto, parseLatLng: parseLatLng
     };
   }
 
