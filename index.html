@@ -30,9 +30,6 @@
       </button>
       <div class="topbar-center" id="topChapter" aria-live="polite">VOL. 01 · TRAVEL JOURNAL</div>
       <div class="topbar-actions">
-        <button id="btnGithub" class="btn-ghost btn-ghost-gh" type="button" title="GitHub 사진함에서 가져오기" aria-label="GitHub 사진함에서 가져오기">
-          <span class="lbl-long">🐙 GitHub</span><span class="lbl-short" aria-hidden="true">🐙</span>
-        </button>
         <button id="btnAddPhotos" class="btn-ghost" type="button" title="사진 올리기">
           <span class="plus" aria-hidden="true">＋</span><span class="lbl-long">사진 올리기</span><span class="lbl-short">사진</span>
         </button>
@@ -277,7 +274,12 @@ Accept: application/vnd.github+json</code>
         <p class="ai-hint" id="aiHint">Gemini API 키를 넣으면 AI 편집장이 <b>표지 1장 · 베스트 컷 · 여행 제목 · 날짜별 소제목 · 사진별 한 줄 캡션</b>까지 골라 줘요. 키가 없어도 무료 1단계 선별은 그대로 동작해요.</p>
         <div class="ai-key-panel" id="aiKeyPanel" hidden>
           <label class="field"><span>Gemini API 키 (이 기기에만 저장)</span><input id="aiKeyInput" type="password" autocomplete="off" spellcheck="false" placeholder="AIza… 또는 AQ.…"></label>
-          <label class="field"><span>모델</span><input id="aiModelInput" type="text" autocomplete="off" spellcheck="false" placeholder="gemini-3.5-flash-lite"></label>
+          <label class="field"><span>모델 (기본 gemini-3.5-flash-lite)</span><input id="aiModelInput" type="text" autocomplete="off" spellcheck="false" list="aiModelList" placeholder="gemini-3.5-flash-lite"></label>
+          <datalist id="aiModelList">
+            <option value="gemini-3.5-flash-lite">기본 · 빠름</option>
+            <option value="gemini-3.8-flash">더 깊은 해석 (예비)</option>
+            <option value="gemini-2.5-flash-lite">예비</option>
+          </datalist>
           <div class="ai-key-actions">
             <button class="chip-btn primary" id="aiKeySave" type="button">키 저장</button>
             <button class="chip-btn" id="aiKeyTest" type="button">연결 확인</button>

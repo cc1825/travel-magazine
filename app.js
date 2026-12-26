@@ -74,7 +74,6 @@
   const printRoot = $('#printRoot');
   const uploadSheet = $('#uploadSheet'), curationSheet = $('#curationSheet');
   const githubSheet = $('#githubSheet'), shortcutSheet = $('#shortcutSheet');
-  const btnGithub = $('#btnGithub');
   const mqDesktop = window.matchMedia('(min-width: 900px)');
 
   const WD_EN = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
@@ -1152,10 +1151,10 @@
     return { hash: '', sharp: null, bright: null, dark: 0, over: 0, ratio: ratio, noVis: true };
   }
   async function analyzeGpPhoto(p) {
-    const base = gpWorkerBase();
-    if (base && p.gp) {
+    const thumb = gpThumbUrl(p, 360);
+    if (thumb) {
       try {
-        const img = await loadImageEl(base + '/thumb?url=' + encodeURIComponent(p.gp) + '&w=360', true);
+        const img = await loadImageEl(thumb, true);
         const iw = img.naturalWidth || p.w || 360, ih = img.naturalHeight || p.h || 270;
         const scale = Math.min(1, 720 / Math.max(iw, ih));
         const cw = Math.max(1, Math.round(iw * scale)), ch = Math.max(1, Math.round(ih * scale));
@@ -1430,14 +1429,20 @@
      ------------------------------------------------------------------------ */
   var GEMINI_LS = 'voyage.gemini.v1';
   var GEMINI_DEFAULT_MODEL = 'gemini-3.5-flash-lite';
+  // 검증 모듈(은서 다국어 놀이터 12-21 zh-reader.js)과 같은 기본·예비 모델.
+  // 사용량(429)·과부하(503)면 잠시 뒤 다시 묻고, 그래도 막히면 예비 Flash 모델로 바꿔 쓴다.
+  var GEMINI_FALLBACK_MODELS = ['gemini-3.8-flash', 'gemini-2.5-flash-lite'];
+  var GEMINI_RETRY_DELAYS = [1200, 2500];
   var GEMINI_API = 'https://generativelanguage.googleapis.com/v1beta/models/';
   function readLS(key, fallback) { try { const raw = localStorage.getItem(key); return raw ? JSON.parse(raw) : fallback; } catch (e) { return fallback; } }
   function writeLS(key, val) { try { if (val == null) localStorage.removeItem(key); else localStorage.setItem(key, JSON.stringify(val)); } catch (e) {} }
   /** 이 기기에 저장해 둔 키를 그대로 돌려준다(복사하면서 붙은 앞뒤 공백만 떼어 낸다) */
   function cleanKey(key) { return String(key == null ? '' : key).trim(); }
+  /** 모델 이름 정리 — 붙여넣다 따라온 앞뒤 공백과 `models/` 접두사를 떼어 낸다 */
+  function geminiNormModel(m) { return String(m == null ? '' : m).trim().replace(/^models\//i, '').trim(); }
   function geminiConfig() {
     const cfg = readLS(GEMINI_LS, null) || {};
-    return { key: cleanKey(cfg.key), model: String(cfg.model || GEMINI_DEFAULT_MODEL) };
+    return { key: cleanKey(cfg.key), model: geminiNormModel(cfg.model) || GEMINI_DEFAULT_MODEL };
   }
   function geminiReady() { return Boolean(geminiConfig().key); }
   /** 키 모양 검사 — 새 형식(AQ.…)과 예전 형식(AIza…)을 모두 받는다. 막는 것은 빈 키·가운데 공백·너무 짧은 키뿐. */
@@ -1449,7 +1454,16 @@
     return '';
   }
   function saveGeminiConfig(key, model) {
-    writeLS(GEMINI_LS, { key: cleanKey(key), model: String(model || GEMINI_DEFAULT_MODEL) });
+    writeLS(GEMINI_LS, { key: cleanKey(key), model: geminiNormModel(model) || GEMINI_DEFAULT_MODEL });
+  }
+  /** 지금 쓰는 모델 → 기본 모델 → 예비 모델 순서(겹치는 이름은 한 번만) */
+  function geminiModelChain(primary) {
+    const chain = [];
+    [primary || GEMINI_DEFAULT_MODEL, GEMINI_DEFAULT_MODEL].concat(GEMINI_FALLBACK_MODELS).forEach(function (m) {
+      const name = geminiNormModel(m);
+      if (name && chain.indexOf(name) < 0) chain.push(name);
+    });
+    return chain;
   }
   function geminiError(err) {
     const c = (err && err.code) || '';
@@ -1459,20 +1473,35 @@
       if (s === 404) return '모델 이름이 맞지 않아요 — 모델 칸을 확인해 주세요';
       return 'API 키가 맞지 않아요 — 키를 다시 확인해 주세요';
     }
-    if (c === 'rate') return '잠깐 사용량이 넘었어요 — 1분 뒤에 다시 해 주세요';
+    if (c === 'rate') return '잠깐 사용량이 넘었어요 — 잠시 후 다시 눌러 주세요(429)';
+    if (c === 'busy') return '구글 서버가 잠시 혼잡해요 — 잠시 후 다시 눌러 주세요(' + (Number(err && err.status) || 503) + ')';
     if (c === 'network') return 'Gemini에 연결하지 못했어요 — 인터넷을 확인해 주세요';
     if (c === 'invalid_json') return 'Gemini 응답을 읽지 못했어요 — 한 번 더 눌러 주세요';
+    if (c === 'no_thumbs') return '사진 썸네일을 읽지 못했어요 — Worker 주소가 올바른지 확인해 주세요';
     return 'Gemini가 응답하지 못했어요' + (err && err.status ? ' (HTTP ' + err.status + ')' : '');
   }
-  function geminiJson(parts, opts) {
+  /** HTTP 상태를 오류 종류로 — 429·5xx(과부하)는 잠시 뒤 다시 해 볼 수 있다 */
+  function geminiHttpError(status, text) {
+    const s = Number(status) || 0;
+    let code = 'failed';
+    if (s === 429) code = 'rate';
+    else if (s === 500 || s === 502 || s === 503 || s === 504 || s === 529) code = 'busy';
+    else if (s >= 400 && s < 500) code = 'bad_key';
+    return { code: code, status: s, detail: String(text || '').slice(0, 200) };
+  }
+  function geminiRetryable(err) {
+    const c = err && err.code;
+    return c === 'busy' || c === 'rate' || c === 'network';
+  }
+  function geminiWait(ms) { return new Promise(function (resolve) { window.setTimeout(resolve, ms); }); }
+  /** Gemini generateContent 한 번 호출 — 실패는 분류한 오류 개체로 던진다 */
+  function geminiOnce(model, content, opts) {
     const cfg = geminiConfig();
-    if (!cfg.key) return Promise.reject({ code: 'no_key' });
-    const content = typeof parts === 'string' ? [{ text: parts }] : parts;
     let ctl = null;
     let timer = null;
     try { ctl = window.AbortController ? new window.AbortController() : null; } catch (e) { ctl = null; }
     if (ctl) timer = window.setTimeout(function () { try { ctl.abort(); } catch (e) {} }, (opts && opts.timeout) || 60000);
-    return window.fetch(GEMINI_API + encodeURIComponent(cfg.model || GEMINI_DEFAULT_MODEL) + ':generateContent', {
+    return window.fetch(GEMINI_API + encodeURIComponent(model) + ':generateContent', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': cfg.key },
       body: JSON.stringify({
@@ -1481,15 +1510,9 @@
       }),
       signal: ctl ? ctl.signal : undefined
     }).then(function (res) {
-      if (timer) window.clearTimeout(timer);
+      if (timer) { window.clearTimeout(timer); timer = null; }
       if (!res.ok) {
-        return res.text().then(function (text) {
-          throw {
-            code: res.status === 429 ? 'rate' : (res.status >= 400 && res.status < 500 ? 'bad_key' : 'failed'),
-            status: res.status,
-            detail: String(text || '').slice(0, 200)
-          };
-        });
+        return res.text().then(function (text) { throw geminiHttpError(res.status, text); });
       }
       return res.json();
     }).then(function (json) {
@@ -1499,10 +1522,50 @@
         return JSON.parse(String(text).replace(/^\s*```(?:json)?\s*/i, '').replace(/\s*```\s*$/, ''));
       } catch (e) { throw { code: 'invalid_json' }; }
     }).catch(function (err) {
-      if (timer) window.clearTimeout(timer);
+      if (timer) { window.clearTimeout(timer); timer = null; }
       if (err && err.code) throw err;
+      if (ctl && ctl.signal && ctl.signal.aborted) throw { code: 'network', timedOut: true, detail: 'timeout' };
       throw { code: 'network', detail: String((err && err.message) || err) };
     });
+  }
+  /** 한 모델에 차례로 시도 — 다시 해 볼 만한 오류면 delays 순서대로 쉬었다 다시 묻는다 */
+  function geminiTryModel(model, content, opts, delays) {
+    let attempt = 0;
+    function go() {
+      return geminiOnce(model, content, opts).then(function (out) {
+        opts.usedModel = model;
+        return out;
+      }).catch(function (err) {
+        if (geminiRetryable(err) && !err.timedOut && attempt < delays.length) {
+          const wait = delays[attempt];
+          attempt += 1;
+          return geminiWait(wait).then(go);
+        }
+        throw err;
+      });
+    }
+    return go();
+  }
+  /** Gemini generateContent 호출 — JSON 응답만 받는다.
+   *  429·503·일시적 네트워크 오류면 1.2초·2.5초 뒤 같은 모델에 다시 묻고, 그래도 막히면 예비 Flash 모델로 바꿔 시도한다.
+   *  실제로 응답한 모델은 opts.usedModel 에 남는다. */
+  function geminiJson(parts, opts) {
+    const cfg = geminiConfig();
+    if (!cfg.key) return Promise.reject({ code: 'no_key' });
+    const content = typeof parts === 'string' ? [{ text: parts }] : parts;
+    const options = opts || {};
+    const chain = geminiModelChain(options.model || cfg.model || GEMINI_DEFAULT_MODEL);
+    let job = geminiTryModel(chain[0], content, options, GEMINI_RETRY_DELAYS);
+    chain.slice(1).forEach(function (model) {
+      job = job.catch(function (err) {
+        if (!geminiRetryable(err)) throw err;
+        return geminiTryModel(model, content, options, [GEMINI_RETRY_DELAYS[0]]).catch(function (fallbackErr) {
+          if (geminiRetryable(fallbackErr)) throw fallbackErr;
+          throw err;
+        });
+      });
+    });
+    return job;
   }
 
   /* ------------------------------------------------------------------------
@@ -1563,7 +1626,18 @@
   }
   async function makeThumbPart(p, size) {
     try {
-      const img = await loadImageEl(photoSrc(p));
+      const isGp = Boolean(p && (p.gp || p.src === 'gphotos'));
+      let src = '';
+      if (isGp) {
+        // 구글 포토(lh3.googleusercontent.com)는 CORS 헤더가 없어 직통 <img> 로는 캔버스가 오염(tainted)돼요.
+        // Worker /thumb?url=…&w=360 (Access-Control-Allow-Origin: *) 로만 받아야 JPEG 로 바꿀 수 있어요.
+        src = gpThumbUrl(p, size || 360);
+        if (!src) return null;
+      } else {
+        src = photoSrc(p);
+      }
+      if (!src) return null;
+      const img = await loadImageEl(src, isGp);
       const iw = img.naturalWidth || img.width || 1, ih = img.naturalHeight || img.height || 1;
       const scale = Math.min(1, size / Math.max(iw, ih));
       const w = Math.max(1, Math.round(iw * scale)), h = Math.max(1, Math.round(ih * scale));
@@ -1574,41 +1648,56 @@
       return { inline_data: { mime_type: 'image/jpeg', data: data } };
     } catch (e) { return null; }
   }
-  async function applyAiResult(res, cands, target) {
+  /** res.captions 에서 id(문자열·숫자 어느 쪽이든)의 한 줄 캡션을 꺼낸다 */
+  function aiCaptionFor(captions, id) {
+    if (!captions || typeof captions !== 'object') return '';
+    const k = String(id == null ? '' : id).trim();
+    if (!k) return '';
+    const c = captions[k] != null ? captions[k] : captions[String(id)];
+    return c == null ? '' : String(c).trim();
+  }
+  async function applyAiResult(res, cands, target, usedModel) {
     if (!res || typeof res !== 'object') throw { code: 'invalid_json' };
     const trip = state.trip;
-    const ids = new Set(cands.map(function (p) { return p.id; }));
-    let best = (Array.isArray(res.best) ? res.best : []).map(String).filter(function (id) { return ids.has(id); });
+    const normId = function (x) { return String(x == null ? '' : x).trim(); };
+    const ids = new Set(cands.map(function (p) { return String(p.id); }));
+    let best = (Array.isArray(res.best) ? res.best : []).map(normId).filter(function (id) { return ids.has(id); });
     best = best.filter(function (id, i) { return best.indexOf(id) === i; });
     if (!best.length) throw { code: 'invalid_json' };
     if (best.length > target) best = best.slice(0, target);
     const bestSet = new Set(best);
     cands.forEach(function (p) {
-      p.lock = bestSet.has(p.id) ? 'keep' : 'out';
-      p.lockReason = bestSet.has(p.id) ? null : 'quota';
+      const keep = bestSet.has(String(p.id));
+      p.lock = keep ? 'keep' : 'out';
+      p.lockReason = keep ? null : 'quota';
     });
     const cur = curOf(trip);
     cur.source = 'ai';
     if (res.title && String(res.title).trim()) trip.title = String(res.title).trim().slice(0, 80);
     if (res.subtitle && String(res.subtitle).trim()) trip.subtitle = String(res.subtitle).trim().slice(0, 140);
     if (res.dayTitles && typeof res.dayTitles === 'object') {
+      const dt = {};
+      Object.keys(res.dayTitles).forEach(function (k) { dt[normId(k)] = res.dayTitles[k]; });
       trip.days.forEach(function (d) {
-        const t = res.dayTitles[d.date];
+        const t = dt[normId(d.date)];
         if (t && String(t).trim()) d.title = String(t).trim().slice(0, 90);
       });
     }
+    let capN = 0;
     if (res.captions && typeof res.captions === 'object') {
       best.forEach(function (id) {
-        const c = res.captions[id];
+        const c = aiCaptionFor(res.captions, id);
         const p = state.photos.get(id);
-        if (p && c && String(c).trim()) { p.caption = String(c).trim().slice(0, 140); markDirtyPhoto(p); }
+        if (p && c) { p.caption = c.slice(0, 140); markDirtyPhoto(p); capN += 1; }
       });
     }
-    const coverId = (res.cover && ids.has(String(res.cover)) && bestSet.has(String(res.cover))) ? String(res.cover) : best[0];
+    const coverId = (res.cover != null && ids.has(normId(res.cover)) && bestSet.has(normId(res.cover))) ? normId(res.cover) : best[0];
     if (coverId) trip.coverPhotoId = coverId;
-    trip.ai = { at: Date.now(), model: geminiConfig().model, best: best.slice(), title: trip.title || '' };
+    trip.ai = { at: Date.now(), model: usedModel || geminiConfig().model, best: best.slice(), title: trip.title || '', captions: capN };
+    // applyCuration 이 표지·베스트를 확정하고, saveNow 로 여행(trip.title·subtitle·day.title)과 바뀐 사진(caption)을 IndexedDB 에 저장한 뒤
+    // renderBook() · renderCurationSheet() 로 화면을 바로 다시 그린다.
     await applyCuration({});
-    return { bestN: best.length, coverId: coverId };
+    return { bestN: best.length, coverId: coverId, captions: capN };
   }
   let aiBusy = false;
   async function runAiCuration() {
@@ -1623,27 +1712,46 @@
     const cands = aiCandidates(trip);
     if (!cands.length) { aiNote('AI 편집장에게 보여 줄 후보가 없어요.', true); return; }
     const target = cur.target > 0 ? Math.min(cur.target, cands.length) : Math.min(24, cands.length);
+    const total = cands.length;
     aiBusy = true;
     const runBtn = $('#aiRun');
     runBtn.disabled = true;
     runBtn.textContent = '✨ AI 편집장이 사진을 보고 있어요…';
-    aiNote('후보 ' + cands.length + '장의 썸네일을 편집장에게 보내는 중…', false);
+    aiNote('후보 ' + total + '장 중 0장 썸네일 준비…', false);
+    await nextFrame();
     try {
-      const parts = [{ text: voyageAiPrompt(target, cands.length) }];
+      const parts = [{ text: voyageAiPrompt(target, total) }];
+      let sentImages = 0;
+      let done = 0;
       for (const p of cands) {
         const gps = (p.lat != null && p.lng != null) ? ' | GPS ' + Number(p.lat).toFixed(4) + ',' + Number(p.lng).toFixed(4) : '';
         parts.push({ text: 'ID:' + p.id + ' | ' + (p.takenAt || p.date || '') + gps + (p.place ? ' | ' + p.place : '') });
         const img = await makeThumbPart(p, 360);
-        if (img) parts.push(img);
+        if (img) { parts.push(img); sentImages += 1; }
+        done += 1;
+        if (done === 1 || done === total || done % 3 === 0) {
+          aiNote('후보 ' + total + '장 중 ' + done + '장 썸네일 준비…', false);
+          runBtn.textContent = '✨ 썸네일 준비 ' + done + ' / ' + total + '…';
+          await nextFrame();
+        }
       }
+      if (!sentImages) throw { code: 'no_thumbs' };
+      aiNote('후보 ' + total + '장 중 ' + sentImages + '장 썸네일을 편집장에게 보내는 중…', false);
+      runBtn.textContent = '✨ AI 편집장이 사진을 보고 있어요…';
       await nextFrame();
-      const res = await geminiJson(parts, { timeout: 120000 });
-      const applied = await applyAiResult(res, cands, target);
-      aiNote('✨ AI 편집장이 표지와 ' + applied.bestN + '장, 캡션을 골랐어요. 마음에 안 드는 컷은 여기서 바꿀 수 있어요.', false);
+      const aiOpts = { timeout: 120000 };
+      const res = await geminiJson(parts, aiOpts);
+      const applied = await applyAiResult(res, cands, target, aiOpts.usedModel);
+      aiNote('✨ AI 편집장이 표지와 ' + applied.bestN + '장, 캡션 ' + applied.captions + '개를 골랐어요. 마음에 안 드는 컷은 여기서 바꿀 수 있어요.', false);
       toast('✨ AI 편집장이 ' + applied.bestN + '장을 골랐어요');
     } catch (err) {
-      aiNote('AI 편집장을 부르지 못했어요 — ' + geminiError(err) + '. 1단계 선별 결과는 그대로 유지돼요.', true);
-      toast('AI 편집장을 부르지 못했어요 — 1단계 선별 유지');
+      if (err && err.code === 'no_thumbs') {
+        aiNote('사진 썸네일을 읽지 못했어요 — Worker 주소가 올바른지 확인해 주세요. 1단계 선별 결과는 그대로 유지돼요.', true);
+        toast('사진 썸네일을 읽지 못했어요 — Worker 주소를 확인해 주세요');
+      } else {
+        aiNote('AI 편집장을 부르지 못했어요 — ' + geminiError(err) + '. 1단계 선별 결과는 그대로 유지돼요.', true);
+        toast('AI 편집장을 부르지 못했어요 — 1단계 선별 유지');
+      }
     } finally {
       aiBusy = false;
       runBtn.disabled = false;
@@ -2062,6 +2170,14 @@
   }
   function gpConfig() { const raw = readLS(GP_LS, null) || {}; return { worker: gpNormWorker(raw.worker || '') }; }
   function gpWorkerBase() { return gpConfig().worker; }
+  /** 구글 포토 사진의 Worker 경유 썸네일 주소 — /thumb 이 CORS 헤더를 붙여 주므로 <canvas> 로도 읽을 수 있다 (lh3 직통은 불가) */
+  function gpThumbUrl(p, w) {
+    const base = gpWorkerBase();
+    let g = p && p.gp ? String(p.gp) : '';
+    if (!g && p && p.src === 'gphotos' && p.url) g = String(p.url).replace(/=w\d+.*$/, '');
+    if (!base || !g) return '';
+    return base + '/thumb?url=' + encodeURIComponent(g) + '&w=' + (w || 360);
+  }
   function gpWorkerProblem(v) {
     const s = gpNormWorker(v);
     if (!s) return 'empty';
@@ -3090,10 +3206,6 @@
     });
     btnPrint.addEventListener('click', printBook);
     btnAddPhotos.addEventListener('click', function () { openUploadSheet(state.trip && state.trip.isSample ? 'new' : 'add'); });
-    if (btnGithub) btnGithub.addEventListener('click', function () {
-      state.uploadMode = state.trip && state.trip.isSample ? 'new' : 'add';
-      openGithubSheet();
-    });
     bindSheetEvents();
     bindGithubEvents();
     btnLibrary.addEventListener('click', openLibrary);
@@ -3297,11 +3409,12 @@
       applyCuration: applyCuration, curationSummary: curationSummary, curOf: curOf,
       photoScore: photoScore, qualityFlags: qualityFlags, hammingHex: hammingHex, isKeptPhoto: isKeptPhoto,
       geminiKeyProblem: geminiKeyProblem, geminiError: geminiError, geminiReady: geminiReady, geminiConfig: geminiConfig,
+      geminiModelChain: geminiModelChain, geminiNormModel: geminiNormModel, makeThumbPart: makeThumbPart,
       openCurationSheet: openCurationSheet, openUploadSheet: openUploadSheet, renderCurationSheet: renderCurationSheet,
       ghConfig: ghConfig, ghReady: ghReady, ghTokenProblem: ghTokenProblem, ghErrorText: ghErrorText,
       ghFoldersList: function () { return ghFolders; }, openGithubSheet: openGithubSheet, openShortcutSheet: openShortcutSheet,
       gpConfig: gpConfig, gpWorkerBase: gpWorkerBase, gpSaveWorker: gpSaveWorker, gpAlbumUrlProblem: gpAlbumUrlProblem,
-      gpErrorText: gpErrorText, gpLoadAlbum: gpLoadAlbum, gpSampleImages: gpSampleImages, gpAnalyzePhotos: gpAnalyzePhotos,
+      gpErrorText: gpErrorText, gpLoadAlbum: gpLoadAlbum, gpSampleImages: gpSampleImages, gpAnalyzePhotos: gpAnalyzePhotos, gpThumbUrl: gpThumbUrl,
       photoThumb: photoThumb, analyzePhoto: analyzePhoto, parseLatLng: parseLatLng
     };
   }
