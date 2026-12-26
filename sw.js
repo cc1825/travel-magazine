@@ -1,10 +1,13 @@
-/* Voyage · 여행 매거진 — offline app-shell cache (v9: 선별 결과 시트 상단 필터 영역 제거 · 앱 아이콘 사진 교체) */
-const CACHE = 'voyage-shell-v9';
+/* Voyage · 여행 매거진 — offline app-shell cache (v10: 누더기 코드 정리 · AI 저널 정리 · 사진 관리 시트) */
+const CACHE = 'voyage-shell-v10';
 const SHELL = [
   './',
   './index.html',
   './styles.css',
-  './app.js',
+  './js/db.js',
+  './js/upload.js',
+  './js/ai.js',
+  './js/app.js',
   './manifest.webmanifest',
   './vendor/leaflet.js',
   './vendor/leaflet.css',

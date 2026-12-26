@@ -1,0 +1,654 @@
+/* ==========================================================================
+   Voyage · 사진 가져오기
+   1) 기기 파일(사진·ZIP) 선택 → EXIF → 1200px JPEG → 한 장씩 IndexedDB 저장
+   2) 구글 포토 공유 링크 → Cloudflare Worker(/album·/thumb) → 날짜별 매거진
+   사진을 미리 걸러내지 않는다 — 불러온 사진은 모두 '포함'으로 보관하고 정리는 AI에게 맡긴다.
+   ========================================================================== */
+(function (V) {
+  'use strict';
+  const u = V.u;
+
+  /* ---------- 사진 미디어 도우미 ---------- */
+  const blobUrls = new Map();
+
+  function src(p) {
+    if (!p) return '';
+    if (p.url) return p.url;
+    if (p.blob) {
+      if (!blobUrls.has(p.id)) blobUrls.set(p.id, URL.createObjectURL(p.blob));
+      return blobUrls.get(p.id);
+    }
+    return '';
+  }
+  function revoke(id) {
+    if (blobUrls.has(id)) { try { URL.revokeObjectURL(blobUrls.get(id)); } catch (e) {} blobUrls.delete(id); }
+  }
+  function revokeAll() {
+    blobUrls.forEach(function (url) { try { URL.revokeObjectURL(url); } catch (e) {} });
+    blobUrls.clear();
+  }
+  /** 작은 카드용 썸네일 — 구글 포토 사진은 =w400 주소가 따로 있다 */
+  function thumb(p) { return (p && p.thumbUrl) || src(p); }
+  function time(p) {
+    const t = Date.parse((p && p.takenAt) || '');
+    return isFinite(t) ? t : u.parseDateStr(p && p.date).getTime();
+  }
+  function loadEl(url, cors) {
+    return new Promise(function (resolve, reject) {
+      const img = new Image();
+      if (cors) img.crossOrigin = 'anonymous';
+      img.onload = function () { resolve(img); };
+      img.onerror = function () { reject(new Error('image load failed')); };
+      img.src = url;
+    });
+  }
+  /** AI에게 보낼 360px JPEG inline_data — 구글 포토는 Worker(/thumb)로 받아야 캔버스가 오염되지 않는다 */
+  async function thumbPart(p, size) {
+    let c = null;
+    try {
+      const isGp = Boolean(p && (p.gp || p.src === 'gphotos'));
+      const url = isGp ? gp.thumbUrl(p, size || 360) : src(p);
+      if (!url) return null;
+      const img = await loadEl(url, isGp);
+      const iw = img.naturalWidth || img.width || 1, ih = img.naturalHeight || img.height || 1;
+      const scale = Math.min(1, (size || 360) / Math.max(iw, ih));
+      const w = Math.max(1, Math.round(iw * scale)), h = Math.max(1, Math.round(ih * scale));
+      c = document.createElement('canvas'); c.width = w; c.height = h;
+      c.getContext('2d').drawImage(img, 0, 0, w, h);
+      const data = String(c.toDataURL('image/jpeg', 0.78)).split(',')[1] || '';
+      if (!data) return null;
+      return { inline_data: { mime_type: 'image/jpeg', data: data } };
+    } catch (e) { return null; }
+    finally { if (c) { try { c.width = 0; c.height = 0; } catch (e) {} } }
+  }
+  V.photo = { src: src, thumb: thumb, time: time, revoke: revoke, revokeAll: revokeAll, loadEl: loadEl, thumbPart: thumbPart };
+
+  /* ======================================================================
+     구글 포토 공유 링크 — Cloudflare Worker 경유 (Worker 주소는 코드에 넣지 않는다)
+     ====================================================================== */
+  const GP_LS = 'voyage.gphotos.v1';
+  const GPHOTO_MAX = 480;
+  const GPHOTO_PAGES = 60;
+  let gpBusy = false;
+
+  function normWorker(v) {
+    let s = String(v == null ? '' : v).trim();
+    if (!s) return '';
+    if (!/^https?:\/\//i.test(s)) s = 'https://' + s;
+    return s.replace(/\/+$/g, '').replace(/\/(album|thumb|health)$/i, '');
+  }
+  function gpConfig() { const raw = u.readLS(GP_LS, null) || {}; return { worker: normWorker(raw.worker || '') }; }
+  function workerBase() { return gpConfig().worker; }
+  function saveWorker(v) { const w = normWorker(v); u.writeLS(GP_LS, w ? { worker: w } : {}); return w; }
+  function workerProblem(v) {
+    const s = normWorker(v);
+    if (!s) return 'empty';
+    let parsed = null;
+    try { parsed = new URL(s); } catch (e) { parsed = null; }
+    if (!parsed || !/^https?:$/.test(parsed.protocol) || !parsed.hostname) return 'format';
+    return '';
+  }
+  /** 구글 포토 사진의 Worker 경유 썸네일 주소 — /thumb 이 CORS 헤더를 붙여 주므로 캔버스로 읽을 수 있다 */
+  function thumbUrl(p, w) {
+    const base = workerBase();
+    let g = p && p.gp ? String(p.gp) : '';
+    if (!g && p && p.src === 'gphotos' && p.url) g = String(p.url).replace(/=w\d+.*$/, '');
+    if (!base || !g) return '';
+    return base + '/thumb?url=' + encodeURIComponent(g) + '&w=' + (w || 360);
+  }
+  function albumUrlProblem(raw) {
+    const s = String(raw == null ? '' : raw).trim();
+    if (!s) return 'empty';
+    let parsed = null;
+    try { parsed = new URL(s); } catch (e) { parsed = null; }
+    if (!parsed) return 'format';
+    const host = String(parsed.hostname || '').toLowerCase();
+    if (host === 'photos.app.goo.gl' && parsed.pathname && parsed.pathname.length > 1) return '';
+    if (host === 'photos.google.com' && /^\/share\/[^/]+/.test(parsed.pathname || '')) return '';
+    return 'host';
+  }
+  function errorText(err) {
+    const s = (err && err.status) || 0;
+    const m = (err && err.message) || '';
+    if (s === 0) return 'Worker 주소가 맞는지, 인터넷 연결을 확인해 주세요.';
+    if (s === 400) return '링크를 읽지 못했어요 — 구글 포토 앨범 링크를 다시 복사해 붙여넣어 주세요.';
+    if (s === 404) return 'Worker 주소를 찾을 수 없어요 (404) — Worker 주소를 다시 확인해 주세요.';
+    if (s === 502) return '구글 포토가 응답하지 않아요 — 앨범 링크가 아직 공개 상태인지 확인하고 잠시 뒤 다시 시도해 주세요.';
+    if (s === 500) return 'Worker가 처리하지 못했어요 — 잠시 뒤 다시 시도해 주세요.';
+    return '불러오지 못했어요 (' + s + ')' + (m ? ' — ' + m : '');
+  }
+
+  const els = {};
+  function gpEls() {
+    if (els.load) return els;
+    els.url = document.getElementById('gpUrl'); els.load = document.getElementById('gpLoad');
+    els.state = document.getElementById('gpState'); els.toggle = document.getElementById('gpWorkerToggle');
+    els.panel = document.getElementById('gpWorkerPanel'); els.badge = document.getElementById('gpWorkerBadge');
+    els.worker = document.getElementById('gpWorkerInput'); els.save = document.getElementById('gpWorkerSave');
+    els.wstate = document.getElementById('gpWorkerState');
+    return els;
+  }
+  function stateMsg(text, isError, isOk) {
+    const e = gpEls(); if (!e.state) return;
+    e.state.textContent = text || '';
+    e.state.className = 'upg-state' + (text ? (isError ? ' is-error' : (isOk ? ' is-ok' : '')) : '');
+  }
+  function workerMsg(text, isError) {
+    const e = gpEls(); if (!e.wstate) return;
+    e.wstate.textContent = text || '';
+    e.wstate.className = 'upg-worker-state' + (isError ? ' is-error' : '');
+  }
+  function toggleWorkerPanel(open) {
+    const e = gpEls(); if (!e.panel) return;
+    const show = open == null ? e.panel.hidden : !!open;
+    e.panel.hidden = !show;
+    e.toggle.setAttribute('aria-expanded', show ? 'true' : 'false');
+    if (show) { syncConfig(); e.worker.focus(); }
+  }
+  function syncConfig() {
+    const e = gpEls(); if (!e.toggle) return;
+    const base = workerBase();
+    if (e.worker && document.activeElement !== e.worker) e.worker.value = base;
+    e.badge.textContent = base ? ('연결됨 · ' + base.replace(/^https?:\/\//i, '').replace(/\/.*$/, '')) : '설정 필요';
+    e.toggle.classList.toggle('is-ready', Boolean(base));
+  }
+  function saveWorkerFromInput() {
+    const e = gpEls();
+    const prob = workerProblem(e.worker.value);
+    if (prob === 'empty') { workerMsg('Worker 주소를 붙여넣어 주세요.', true); e.worker.focus(); return; }
+    if (prob) { workerMsg('주소 형식이 올라요 — https://…workers.dev 처럼 Worker 주소를 붙여넣어 주세요.', true); return; }
+    const w = saveWorker(e.worker.value);
+    e.worker.value = w;
+    syncConfig();
+    workerMsg('저장했어요 — 이제 앨범 링크만 붙여넣으면 돼요.', false);
+    V.toast('Worker 주소를 이 기기에 저장했어요');
+    toggleWorkerPanel(false);
+  }
+
+  function pushImages(list, out, seen) {
+    (list || []).forEach(function (im) {
+      if (!im || !im.url || seen.has(im.url)) return;
+      seen.add(im.url);
+      out.push({ url: im.url, w: im.width || 0, h: im.height || 0, ts: im.createdTimestamp || 0 });
+    });
+  }
+  async function fetchJson(url) {
+    let res;
+    try { res = await fetch(url, { method: 'GET', cache: 'no-store' }); }
+    catch (e) { throw { status: 0, message: 'network' }; }
+    let data = null;
+    try { data = await res.json(); } catch (e) { data = null; }
+    if (!res.ok) throw { status: res.status, message: (data && (data.error || data.message)) || res.statusText || '' };
+    if (!data || !Array.isArray(data.images)) throw { status: res.status || 502, message: 'bad-json' };
+    return data;
+  }
+
+  function heuristic(im) {
+    const w = im.w || 1200, h = im.h || 900;
+    const ratio = w / Math.max(1, h);
+    const ext = (ratio < 0.55 || ratio > 2.05) ? 0.5 : 1;
+    return Math.sqrt(w * h) * ext;
+  }
+  /** 큰 앨범(예: 3333장)은 날짜·시간대 균형으로 최대 max장만 담는다 — 걸러내는 게 아니라 담을 수 있는 만큼 고르게 가져오는 것 */
+  function sampleImages(images, max) {
+    if (images.length <= max) return images.slice();
+    const byDate = new Map();
+    images.forEach(function (im) {
+      const day = im.ts ? u.localDateStr(new Date(im.ts)) : '0000-00-00';
+      if (!byDate.has(day)) byDate.set(day, []);
+      byDate.get(day).push(im);
+    });
+    const days = Array.from(byDate.keys()).sort();
+    const total = images.length;
+    const quota = new Map();
+    let used = 0;
+    const fracs = [];
+    days.forEach(function (d) {
+      const n = byDate.get(d).length;
+      const exact = max * n / total;
+      const q = Math.floor(exact);
+      quota.set(d, q); used += q; fracs.push({ d: d, f: exact - q });
+    });
+    fracs.sort(function (a, b) { return b.f - a.f; });
+    for (let i = 0; used < max && i < fracs.length; i += 1) {
+      quota.set(fracs[i].d, quota.get(fracs[i].d) + 1); used += 1;
+    }
+    const out = [];
+    days.forEach(function (d) {
+      const q = quota.get(d) || 0;
+      if (!q) return;
+      const list = byDate.get(d).slice().sort(function (a, b) { return heuristic(b) - heuristic(a); });
+      const slots = [[], [], []];
+      list.forEach(function (im) {
+        const h = im.ts ? new Date(im.ts).getHours() : 12;
+        slots[h < 12 ? 0 : (h < 18 ? 1 : 2)].push(im);
+      });
+      let more = true;
+      let picked = 0;
+      while (picked < q && more) {
+        more = false;
+        for (let s = 0; s < 3; s += 1) {
+          if (!slots[s].length) continue;
+          out.push(slots[s].shift()); picked += 1; more = true;
+          if (picked >= q) break;
+        }
+      }
+    });
+    out.sort(function (a, b) { return (a.ts || 0) - (b.ts || 0); });
+    return out;
+  }
+
+  function buildRecords(images, tripId) {
+    return images.map(function (im) {
+      const d = im.ts ? new Date(im.ts) : new Date();
+      return {
+        id: u.uid('p'), tripId: tripId,
+        url: im.url + '=w1600', thumbUrl: im.url + '=w400', gp: im.url, src: 'gphotos',
+        blob: null, date: u.localDateStr(d), takenAt: d.toISOString(), lat: null, lng: null,
+        caption: '', place: '', w: im.w || 0, h: im.h || 0, name: '', removed: null
+      };
+    });
+  }
+
+  async function importAlbum(images, title, total, linkUrl) {
+    const state = V.state;
+    const mode = state.uploadMode || ((state.trip && state.trip.isSample) ? 'new' : 'add');
+    V.closeUploadSheet();
+    V.busy(true, '구글 포토 앨범 정리 중…', 0.02);
+    await u.nextFrame();
+    const picked = sampleImages(images, GPHOTO_MAX);
+    picked.sort(function (a, b) { return (a.ts || 0) - (b.ts || 0); });
+    const totalN = total || images.length;
+    const now = Date.now();
+    let trip;
+    if (mode === 'new') {
+      trip = {
+        id: u.uid('trip'), isSample: false, title: (title || '나의 여행'), subtitle: '', period: '', periodAuto: true,
+        city: '', kicker: '', intro: '', coverPhotoId: null, days: [], createdAt: now, updatedAt: now,
+        gpAlbum: { title: title || '', count: totalN, fetched: images.length, sampled: picked.length, url: String(linkUrl || '').slice(0, 300) }
+      };
+    } else {
+      trip = state.trip;
+    }
+    const records = buildRecords(picked, trip.id);
+    records.forEach(function (p) {
+      let day = trip.days.find(function (d) { return d.date === p.date; });
+      if (!day) { day = { id: u.uid('d'), date: p.date, title: '', note: '', photos: [] }; trip.days.push(day); }
+      day.photos.push(p.id);
+    });
+    trip.days.sort(function (a, b) { return a.date.localeCompare(b.date); });
+    const recMap = new Map(records.map(function (p) { return [p.id, p]; }));
+    trip.days.forEach(function (day) { V.sortDayPhotos(day, recMap); });
+    if (!trip.coverPhotoId) {
+      const land = records.find(function (p) { return p.w >= p.h && p.w > 0; });
+      trip.coverPhotoId = land ? land.id : (records[0] ? records[0].id : null);
+    }
+    if (trip.periodAuto) trip.period = u.computePeriod(trip.days);
+    trip.updatedAt = Date.now();
+    try {
+      await V.db.putMany('photos', records);
+      await V.db.put('trips', JSON.parse(JSON.stringify(trip)));
+      if (mode === 'new') await V.loadTrip(trip.id);
+      else records.forEach(function (p) { state.photos.set(p.id, p); });
+      V.busy(false);
+      if (mode !== 'new') V.renderBook();
+      V.openManageSheet();
+      const sampled = picked.length < totalN ? ' (' + totalN + '장 중 ' + picked.length + '장을 날짜별로 고르게 추림)' : '';
+      V.toast((title ? ('‘' + title + '’ ') : '') + totalN + '장 앨범 → ' + picked.length + '장을 담았어요' + sampled);
+    } catch (e) {
+      console.error('[gphotos] import failed', e);
+      V.busy(false);
+      V.toast('앨범을 저장하지 못했어요. 다시 시도해 주세요.');
+    }
+  }
+
+  async function loadAlbum() {
+    const e = gpEls();
+    if (gpBusy || !e.load) return;
+    const raw = e.url.value;
+    const prob = albumUrlProblem(raw);
+    if (prob === 'empty') { stateMsg('구글 포토 앨범 링크를 먼저 붙여넣어 주세요.', true); e.url.focus(); return; }
+    if (prob) { stateMsg('구글 포토 앨범 링크가 아니에요 — https://photos.app.goo.gl/… 또는 https://photos.google.com/share/… 링크를 붙여넣어 주세요.', true); return; }
+    const base = workerBase();
+    if (!base) {
+      toggleWorkerPanel(true);
+      stateMsg('먼저 Cloudflare Worker 주소를 넣어 주세요 — 아래 설정 칸에 붙여넣고 저장하면 다음부터는 링크만 붙여넣으면 끝!', true);
+      return;
+    }
+    gpBusy = true;
+    e.load.disabled = true;
+    e.load.textContent = '불러오는 중…';
+    stateMsg('앨범을 여는 중…', false);
+    try {
+      const seen = new Set();
+      const images = [];
+      let title = '', count = 0, pages = 0;
+      const first = await fetchJson(base + '/album?url=' + encodeURIComponent(String(raw).trim()));
+      title = first.title || ''; count = first.count || 0;
+      pushImages(first.images, images, seen);
+      let token = first.nextToken || null;
+      while (token && pages < GPHOTO_PAGES) {
+        pages += 1;
+        stateMsg('앨범 불러오는 중… ' + images.length + (count ? ' / ' + count : '') + '장', false);
+        e.load.textContent = images.length + (count ? ' / ' + count : '');
+        await u.nextFrame();
+        const page = await fetchJson(base + '/album?cursor=' + encodeURIComponent(token));
+        if (page.title && !title) title = page.title;
+        if (page.count) count = page.count;
+        pushImages(page.images, images, seen);
+        token = page.nextToken || null;
+      }
+      if (!images.length) {
+        stateMsg('앨범에서 사진을 찾지 못했어요 — 앨범이 공개(링크 공유) 상태인지 확인해 주세요.', true);
+        return;
+      }
+      stateMsg((title || '앨범') + ' · ' + (count || images.length) + '장을 불러왔어요 — 날짜별로 정리하는 중…', false, true);
+      e.url.value = '';
+      await importAlbum(images, title, count || images.length, raw);
+      stateMsg('');
+    } catch (err) {
+      stateMsg(errorText(err), true);
+    } finally {
+      gpBusy = false;
+      e.load.disabled = false;
+      e.load.textContent = '↓ 앨범 불러오기';
+    }
+  }
+
+  const gp = {
+    normWorker: normWorker, config: gpConfig, base: workerBase, saveWorker: saveWorker, workerProblem: workerProblem,
+    thumbUrl: thumbUrl, albumUrlProblem: albumUrlProblem, errorText: errorText, sampleImages: sampleImages,
+    loadAlbum: loadAlbum, syncConfig: syncConfig, toggleWorkerPanel: toggleWorkerPanel
+  };
+  V.gp = gp;
+
+  /* ======================================================================
+     기기 파일 — EXIF · 1200px 리사이즈 · ZIP · 한 장씩 순차 저장
+     ====================================================================== */
+  const IMG_EXT_RE = /\.(jpe?g|png|webp|heic|heif|gif|bmp|tiff?)$/i;
+  const UPLOAD_FILE_TIMEOUT = 15000;
+  const UPLOAD_MAX = 500;
+
+  function isImageFile(f) { return !!f && ((f.type && f.type.indexOf('image/') === 0) || IMG_EXT_RE.test(f.name || '')); }
+  function isZipFile(f) { return !!f && (/\.zip$/i.test(f.name || '') || /zip/i.test(f.type || '')); }
+  function mimeFromName(name) {
+    const m = /\.([a-z0-9]+)$/i.exec(name || '');
+    const ext = m ? m[1].toLowerCase() : '';
+    return { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', heic: 'image/heic', heif: 'image/heif', gif: 'image/gif', bmp: 'image/bmp', tif: 'image/tiff', tiff: 'image/tiff' }[ext] || 'application/octet-stream';
+  }
+
+  async function unzipImages(file) {
+    if (!window.JSZip) throw new Error('no-jszip');
+    const zip = await window.JSZip.loadAsync(file);
+    const out = [];
+    const names = Object.keys(zip.files).sort();
+    for (const name of names) {
+      const entry = zip.files[name];
+      if (!entry || entry.dir) continue;
+      if (/(^|\/)__MACOSX\//.test(name) || /(^|\/)\._/.test(name) || /(^|\/)\./.test(name)) continue;
+      if (!IMG_EXT_RE.test(name)) continue;
+      try {
+        const blob = await entry.async('blob');
+        const base = name.split('/').pop();
+        const dt = entry.date instanceof Date ? entry.date.getTime() : Date.now();
+        let f;
+        try { f = new File([blob], base, { type: mimeFromName(base), lastModified: dt }); }
+        catch (e) {
+          f = blob;
+          try { Object.defineProperty(f, 'name', { value: base }); f.lastModified = dt; } catch (e2) {}
+        }
+        out.push(f);
+      } catch (e) { console.warn('[zip] entry failed', name, e); }
+    }
+    return out;
+  }
+
+  async function extractExif(file) {
+    let lat = null, lng = null, taken = null, takenFromFile = false;
+    if (window.exifr) {
+      try {
+        const g = await window.exifr.gps(file);
+        if (g && Number.isFinite(g.latitude) && Number.isFinite(g.longitude)) {
+          lat = Math.round(g.latitude * 1e6) / 1e6;
+          lng = Math.round(g.longitude * 1e6) / 1e6;
+        }
+      } catch (e) {}
+      try {
+        const ex = await window.exifr.parse(file, ['DateTimeOriginal', 'CreateDate', 'ModifyDate']);
+        const dt = ex && (ex.DateTimeOriginal || ex.CreateDate || ex.ModifyDate);
+        if (dt instanceof Date && !isNaN(dt.getTime()) && dt.getFullYear() >= 1990) taken = dt;
+      } catch (e) {}
+    }
+    if (!taken) {
+      const lm = file.lastModified ? new Date(file.lastModified) : new Date();
+      taken = lm.getFullYear() >= 1990 ? lm : new Date();
+      takenFromFile = true;
+    }
+    return { lat: lat, lng: lng, taken: taken, takenFromFile: takenFromFile };
+  }
+
+  /** 긴 변 maxSide JPEG 리사이즈 — 다 쓴 캔버스·비트맵 버퍼는 즉시 버린다 (iOS Safari 메모리 압박 완화) */
+  async function resizeImage(file, maxSide, quality) {
+    let source = null, sw = 0, sh = 0, revokeUrl = null;
+    try {
+      if ('createImageBitmap' in window) {
+        try { source = await createImageBitmap(file, { imageOrientation: 'from-image' }); }
+        catch (e1) { source = await createImageBitmap(file); }
+        sw = source.width; sh = source.height;
+      }
+    } catch (e2) { source = null; }
+    if (!source) {
+      const url = URL.createObjectURL(file);
+      try {
+        const img = await loadEl(url);
+        source = img; sw = img.naturalWidth; sh = img.naturalHeight;
+        revokeUrl = url;
+      } catch (e) { try { URL.revokeObjectURL(url); } catch (e2) {} throw e; }
+    }
+    if (!sw || !sh) throw new Error('decode failed');
+    const scale = Math.min(1, maxSide / Math.max(sw, sh));
+    const w = Math.max(1, Math.round(sw * scale));
+    const h = Math.max(1, Math.round(sh * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = w; canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    ctx.imageSmoothingEnabled = true;
+    if ('imageSmoothingQuality' in ctx) ctx.imageSmoothingQuality = 'high';
+    ctx.fillStyle = '#f4f0e8';
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(source, 0, 0, w, h);
+    if (revokeUrl) { try { URL.revokeObjectURL(revokeUrl); } catch (e) {} }
+    if (source && source.close) { try { source.close(); } catch (e) {} }
+    let blob = null;
+    try {
+      blob = await new Promise(function (resolve, reject) {
+        canvas.toBlob(function (b) { if (b) resolve(b); else reject(new Error('toBlob failed')); }, 'image/jpeg', quality);
+      });
+    } finally {
+      try { canvas.width = 0; canvas.height = 0; } catch (e) {}
+    }
+    return { blob: blob, w: w, h: h };
+  }
+
+  function withTimeout(promise, ms, code) {
+    return new Promise(function (resolve, reject) {
+      let done = false;
+      const timer = window.setTimeout(function () { if (!done) { done = true; reject({ code: code || 'timeout' }); } }, ms);
+      Promise.resolve(promise).then(function (v) {
+        if (done) return; done = true; window.clearTimeout(timer); resolve(v);
+      }, function (e) {
+        if (done) return; done = true; window.clearTimeout(timer); reject(e);
+      });
+    });
+  }
+
+  // 업로드 진행 상태 — 진행 표시·한 장씩 저장(메모리 누적 없음) 검증에 쓴다
+  const probe = { busy: false, total: 0, done: 0, saved: 0, failed: 0, pendingBlobs: 0, peakPending: 0, peakSaved: 0 };
+
+  async function handleFiles(fileList, mode, opts) {
+    opts = opts || {};
+    const state = V.state;
+    const raw = Array.from(fileList || []);
+    if (!raw.length) return;
+    V.closeUploadSheet();
+    V.busy(true, '사진을 준비하고 있어요 · 0 / ' + raw.length, 0.02);
+    let files = [];
+    let failed = 0;
+    let zipCount = 0;
+    for (let i = 0; i < raw.length; i += 1) {
+      const f = raw[i];
+      if (isZipFile(f)) {
+        zipCount += 1;
+        V.setBusy('ZIP 푸는 중… (' + (i + 1) + ' / ' + raw.length + ')', 0.02 + (i / raw.length) * 0.06);
+        try {
+          const imgs = await unzipImages(f);
+          files = files.concat(imgs);
+        } catch (e) { failed += 1; console.warn('[zip] failed', f && f.name, e); }
+      } else if (isImageFile(f)) {
+        files.push(f);
+      }
+      await u.nextFrame();
+    }
+    raw.length = 0;
+    if (!files.length) {
+      V.busy(false);
+      V.toast(zipCount ? 'ZIP 안에서 사진을 찾지 못했어요' : '사진 파일만 올릴 수 있어요');
+      return;
+    }
+    if (files.length > UPLOAD_MAX) { failed += files.length - UPLOAD_MAX; files = files.slice(0, UPLOAD_MAX); }
+    const n = files.length;
+    probe.busy = true; probe.total = n; probe.done = 0; probe.saved = 0; probe.failed = 0;
+    probe.pendingBlobs = 0; probe.peakPending = 0; probe.peakSaved = 0;
+
+    // 사진이 들어갈 여행 — mode==='new' 는 빈 여행을 먼저 만들어 ID 를 확보한다 (0장 성공 시 삭제)
+    let trip = null, createdNew = false;
+    if (mode === 'new') {
+      const now = Date.now();
+      trip = {
+        id: u.uid('trip'), isSample: false, title: '나의 여행', subtitle: '', period: '', periodAuto: true,
+        city: '', kicker: '', intro: '', coverPhotoId: null, days: [], createdAt: now, updatedAt: now
+      };
+      createdNew = true;
+      await V.db.put('trips', trip);
+    } else {
+      trip = state.trip;
+    }
+    if (!trip) { probe.busy = false; V.busy(false); return; }
+    if (!trip.days) trip.days = [];
+    const addedIds = [];
+    const light = new Map(); // 정렬용 경량 메타만: id → { takenAt }
+    let firstLandscapeId = null;
+    try {
+      for (let i = 0; i < n; i += 1) {
+        const f = files[i];
+        V.setBusy('사진 담는 중 ' + (i + 1) + ' / ' + n + '장', 0.08 + ((i + 1) / n) * 0.86);
+        try {
+          const out = await withTimeout((async function () {
+            const meta = await extractExif(f);
+            const img = await resizeImage(f, 1200, 0.82);
+            return { meta: meta, img: img };
+          })(), UPLOAD_FILE_TIMEOUT, 'timeout');
+          probe.pendingBlobs += 1;
+          if (probe.pendingBlobs > probe.peakPending) probe.peakPending = probe.pendingBlobs;
+          const meta = out.meta, img = out.img;
+          const date = u.localDateStr(meta.taken);
+          const photo = {
+            id: u.uid('p'), tripId: trip.id, blob: img.blob, url: null,
+            date: date, takenAt: meta.taken.toISOString(), lat: meta.lat, lng: meta.lng,
+            caption: '', place: '', w: img.w, h: img.h, name: (f && f.name) || '', removed: null
+          };
+          if (meta.takenFromFile) photo.timeFromFile = true;
+          const pid = photo.id;
+          let day = trip.days.find(function (d) { return d.date === date; });
+          if (!day) { day = { id: u.uid('d'), date: date, title: '', note: '', photos: [] }; trip.days.push(day); }
+          day.photos.push(pid);
+          light.set(pid, { takenAt: photo.takenAt });
+          await V.db.put('photos', photo); // 구조화 복제로 저장되므로 이 blob 참조를 오래 들고 있지 않는다
+          photo.blob = null; img.blob = null; out.img = null; out.meta = null;
+          if (!firstLandscapeId && photo.w >= photo.h) firstLandscapeId = pid;
+          addedIds.push(pid);
+          probe.saved = addedIds.length;
+          if (probe.saved > probe.peakSaved) probe.peakSaved = probe.saved;
+          probe.pendingBlobs -= 1;
+        } catch (e) {
+          failed += 1;
+          console.warn('[upload] skipped', f && f.name, e);
+        }
+        probe.done = i + 1;
+        probe.failed = failed;
+        files[i] = null; // 원본 File 참조 즉시 해제
+        if (i % 2 === 1) await u.nextFrame();
+      }
+    } finally {
+      probe.busy = false;
+      probe.pendingBlobs = 0;
+    }
+    if (!addedIds.length) {
+      if (createdNew) { try { await V.db.del('trips', trip.id); } catch (e) {} }
+      V.busy(false);
+      V.toast('사진을 읽지 못했어요. 다른 사진으로 다시 시도해 주세요.');
+      return;
+    }
+    trip.days.sort(function (a, b) { return a.date.localeCompare(b.date); });
+    const addedSet = new Set(addedIds);
+    trip.days.forEach(function (day) {
+      if (!day.photos.some(function (id) { return addedSet.has(id); })) return;
+      V.sortDayPhotos(day, light);
+    });
+    if (!trip.coverPhotoId) trip.coverPhotoId = firstLandscapeId || addedIds[0];
+    if (trip.periodAuto) trip.period = u.computePeriod(trip.days);
+    trip.updatedAt = Date.now();
+    V.setBusy('매거진을 엮는 중…', 0.96);
+    await u.nextFrame();
+    const failedTotal = failed + (opts.extraFailed || 0);
+    const failedNote = failedTotal ? ' (' + failedTotal + '장은 읽지 못했어요)' : '';
+    try {
+      await V.db.put('trips', trip);
+      if (mode === 'new') {
+        await V.loadTrip(trip.id);
+        state.view = 0; state.side = 0;
+        V.applyNavigation(null);
+      } else {
+        for (const pid of addedIds) {
+          try { const p = await V.db.get('photos', pid); if (p) state.photos.set(p.id, p); } catch (e) {}
+        }
+        V.renderBook();
+        const first = V.tripPhotos(trip).find(V.isKeptPhoto);
+        if (first) V.goToPhoto(first.id);
+      }
+      V.busy(false);
+      if (addedIds.length > 0) V.openManageSheet();
+      else V.renderBook();
+      if (mode === 'new') V.toast(addedIds.length + '장의 사진으로 새 여행을 만들었어요' + failedNote);
+      else V.toast(addedIds.length + '장을 여행에 더했어요' + failedNote);
+      probe.failed = failedTotal;
+    } catch (e) {
+      console.error('[upload] failed', e);
+      V.busy(false);
+      V.toast('사진을 저장하지 못했어요. 다시 시도해 주세요.');
+    }
+  }
+
+  /* ---------- 업로드(사진 추가) 모달 이벤트 ---------- */
+  function bind() {
+    const e = gpEls();
+    const sheet = document.getElementById('uploadSheet');
+    sheet.addEventListener('click', function (ev) {
+      if (ev.target === sheet || ev.target.closest('[data-close]')) { V.closeUploadSheet(); return; }
+      if (ev.target.closest('#gpLoad')) { loadAlbum(); return; }
+      if (ev.target.closest('#gpWorkerToggle')) { toggleWorkerPanel(); return; }
+      if (ev.target.closest('#gpWorkerSave')) { saveWorkerFromInput(); return; }
+      if (ev.target.closest('#upPick')) {
+        const mode = V.state.uploadMode || ((V.state.trip && V.state.trip.isSample) ? 'new' : 'add');
+        V.pickFiles(mode);
+      }
+    });
+    if (e.url) e.url.addEventListener('keydown', function (ev) { if (ev.key === 'Enter') { ev.preventDefault(); loadAlbum(); } });
+    if (e.worker) e.worker.addEventListener('keydown', function (ev) { if (ev.key === 'Enter') { ev.preventDefault(); saveWorkerFromInput(); } });
+  }
+
+  V.upload = {
+    handleFiles: handleFiles, unzipImages: unzipImages, extractExif: extractExif, resizeImage: resizeImage,
+    withTimeout: withTimeout, probe: probe, bind: bind, isImageFile: isImageFile, isZipFile: isZipFile
+  };
+})(window.Voyage = window.Voyage || {});
