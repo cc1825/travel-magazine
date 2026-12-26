@@ -70,10 +70,9 @@
   const psPrev = $('#psPrev'), psNext = $('#psNext'), psHero = $('#psHero'), psCover = $('#psCover'), psDelete = $('#psDelete');
   const libList = $('#libList');
   const dropOverlay = $('#dropOverlay'), busy = $('#busy'), busyText = $('#busyText'), busyBar = $('#busyBar'), toastEl = $('#toast');
-  const fileInput = $('#fileInput'), jsonInput = $('#jsonInput'), zipInput = $('#zipInput');
+  const fileInput = $('#fileInput'), jsonInput = $('#jsonInput');
   const printRoot = $('#printRoot');
   const uploadSheet = $('#uploadSheet'), curationSheet = $('#curationSheet');
-  const githubSheet = $('#githubSheet'), shortcutSheet = $('#shortcutSheet');
   const mqDesktop = window.matchMedia('(min-width: 900px)');
 
   const WD_EN = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
@@ -236,6 +235,21 @@
     if (p && p.thumbUrl) return p.thumbUrl;
     return photoSrc(p);
   }
+  /** 구글 포토 원본 직통 주소가 막히면(429 등) Worker 썸네일(w800)로 한 번만 바꿔 표시 */
+  document.addEventListener('error', function (e) {
+    const img = e.target;
+    if (!img || img.tagName !== 'IMG' || img.dataset.gpFallback) return;
+    const src = img.getAttribute('src') || '';
+    let photo = null;
+    state.photos.forEach(function (p) {
+      if (!photo && p.gp && (p.url === src || p.thumbUrl === src)) photo = p;
+    });
+    if (!photo) return;
+    const fallback = gpThumbUrl(photo, 800);
+    if (!fallback || fallback === src) return;
+    img.dataset.gpFallback = '1';
+    img.src = fallback;
+  }, true);
   function markDirtyPhoto(p) { if (p) dirtyPhotos.add(p.id); }
   function scheduleSave() {
     clearTimeout(saveTimer);
@@ -243,22 +257,24 @@
   }
   async function saveNow() {
     clearTimeout(saveTimer);
-    if (!state.trip || !db) return;
+    if (!state.trip) return { ok: true, skipped: true };
+    if (!db) return { ok: false, skipped: true, error: '저장소를 열지 못했어요' };
     state.trip.updatedAt = Date.now();
     const copy = JSON.parse(JSON.stringify(state.trip));
+    const ids = Array.from(dirtyPhotos);
+    const dirty = [];
+    for (const id of ids) {
+      const p = state.photos.get(id);
+      if (p) dirty.push(p);
+    }
     try {
       await dbPut('trips', copy);
-      const ids = Array.from(dirtyPhotos);
-      dirtyPhotos.clear();
-      const dirty = [];
-      for (const id of ids) {
-        const p = state.photos.get(id);
-        if (p) dirty.push(p);
-      }
       if (dirty.length) await dbPutMany('photos', dirty);
+      ids.forEach(function (id) { dirtyPhotos.delete(id); });
       const ix = state.trips.findIndex(function (t) { return t.id === copy.id; });
       if (ix >= 0) state.trips[ix] = copy; else state.trips.push(copy);
-    } catch (e) { console.warn('[save] failed', e); }
+      return { ok: true };
+    } catch (e) { console.warn('[save] failed', e); return { ok: false, error: e }; }
   }
 
   /* ------------------------------------------------------------------------
@@ -1415,12 +1431,15 @@
     });
     ensureCoverKept(trip);
     cur.updatedAt = Date.now();
-    await saveNow();
+    const saveRes = await saveNow();
     if (state.trip && state.trip.id === trip.id) {
       renderBook();
       if (!curationSheet.hidden) renderCurationSheet();
     }
-    return curationSummary(trip);
+    const summary = curationSummary(trip);
+    summary.saved = !!(saveRes && saveRes.ok);
+    summary.saveError = (saveRes && !saveRes.ok) ? String((saveRes.error && saveRes.error.message) || saveRes.error || '') : '';
+    return summary;
   }
 
   /* ------------------------------------------------------------------------
@@ -1609,19 +1628,29 @@
   function voyageAiPrompt(target, n) {
     return [
       'You are the photo editor of a warm editorial travel magazine (Kinfolk / Cereal mood).',
-      'You will get ' + n + ' candidate travel photos. Before each image there is a text line:',
-      '"ID:<id> | <takenAt> | GPS <lat>,<lng> | <place>".',
+      'You will get ' + n + ' candidate travel photos. Before each image there is one JSON text line with its exact id:',
+      '{"id":"p-xxxxxxx","takenAt":"...","gps":"lat,lng","place":"..."}',
       'Choose the best ' + target + ' photos from the candidates and write short Korean copy.',
       'Return ONLY a JSON object in exactly this shape:',
-      '{"title":"...","subtitle":"...","cover":"<id>","best":["<id>", ...], "dayTitles":{"YYYY-MM-DD":"..."},"captions":{"<id>":"..."}}',
+      '{"title":"...","subtitle":"...","cover":"p-xxxxxxx","best":["p-xxxxxxx", ...],"dayTitles":{"YYYY-MM-DD":"..."},"captions":{"p-xxxxxxx":"..."}}',
       'Rules:',
-      '- "best" must contain exactly ' + target + ' IDs taken ONLY from the candidate list, in magazine order. Mix landscapes, people, food and details; avoid near-identical shots; spread picks across days and places.',
-      '- "cover" is one ID from "best" (a wide landscape with calm space for a title).',
+      '- "best" must be an array of exactly ' + target + ' plain id strings taken ONLY from the candidate JSON lines, in magazine order. Never wrap an id in another object here.',
+      '- "cover" is one plain id string from "best" (a wide landscape with calm space for a title).',
       '- "title": 2-4 words, English or Korean, evocative, no quotes.',
       '- "subtitle": one short evocative Korean line.',
       '- "dayTitles": one short poetic Korean title per date (YYYY-MM-DD) that has photos.',
-      '- "captions": one short warm Korean sentence (no emoji, <= 45 characters) for EVERY id in "best".',
-      '- Never invent IDs. No markdown, no commentary.'
+      '- "captions" MUST be an object with one entry for EVERY id in "best". Each key must be the exact plain id (for example "p-abc123") with NO "ID:" prefix or quotes; each value is one short warm Korean sentence (no emoji, <= 45 characters).',
+      '- Never invent IDs. No markdown, no commentary. Do not omit any caption.'
+    ].join('\n');
+  }
+  function voyageCaptionPrompt(ids) {
+    return [
+      'You are the photo editor of a warm editorial travel magazine (Kinfolk / Cereal mood).',
+      'Write one short warm Korean caption for EVERY selected photo id below (no emoji, <= 45 characters).',
+      'The selected photo ids are: ' + ids.join(', '),
+      'Return ONLY JSON in this exact shape:',
+      '{"captions":{' + ids.map(function (id) { return JSON.stringify(id) + '":"..."'; }).join(',') + '}}',
+      'Rules: every key must be one of the exact plain ids above, with NO "ID:" prefix. Do not add extra ids, markdown, or commentary.'
     ].join('\n');
   }
   async function makeThumbPart(p, size) {
@@ -1648,56 +1677,242 @@
       return { inline_data: { mime_type: 'image/jpeg', data: data } };
     } catch (e) { return null; }
   }
-  /** res.captions 에서 id(문자열·숫자 어느 쪽이든)의 한 줄 캡션을 꺼낸다 */
-  function aiCaptionFor(captions, id) {
-    if (!captions || typeof captions !== 'object') return '';
-    const k = String(id == null ? '' : id).trim();
-    if (!k) return '';
-    const c = captions[k] != null ? captions[k] : captions[String(id)];
-    return c == null ? '' : String(c).trim();
+  /** Gemini 응답의 id 키를 정규화한다 — 공백·따옴표·`ID:` 접두사·대소문자 변형을 모두 흡수 */
+  function aiIdRaw(v) {
+    if (v && typeof v === 'object') {
+      v = v.id != null ? v.id : (v.photoId != null ? v.photoId : (v.photo_id != null ? v.photo_id : (v.photo != null ? v.photo : '')));
+    }
+    let s = String(v == null ? '' : v).trim();
+    s = s.replace(/^[\s"'`“”‘’]+|[\s"'`“”‘’]+$/g, '');
+    for (let i = 0; i < 3; i += 1) {
+      const next = s.replace(/^(?:id|photo|photoId|photo_id)\s*[:=：]\s*/i, '').trim()
+        .replace(/^[\s"'`“”‘’]+|[\s"'`“”‘’]+$/g, '');
+      if (next === s) break;
+      s = next;
+    }
+    return s;
   }
-  async function applyAiResult(res, cands, target, usedModel) {
+  function aiIdKey(v) { return aiIdRaw(v).toLowerCase(); }
+  /** 제목·부제·캡션 문자열에서 앞뒤 공백/따옴표/라벨을 정리 */
+  function aiCleanText(v) {
+    if (v && typeof v === 'object') {
+      v = v.text != null ? v.text : (v.title != null ? v.title : (v.subtitle != null ? v.subtitle : (v.caption != null ? v.caption : (v.value != null ? v.value : ''))));
+    }
+    let s = String(v == null ? '' : v).trim();
+    s = s.replace(/^[\s"'`“”‘’]+|[\s"'`“”‘’]+$/g, '');
+    s = s.replace(/^(?:title|subtitle|caption|text|dayTitle|day_title)\s*[:：]\s*/i, '').trim();
+    s = s.replace(/^[\s"'`“”‘’]+|[\s"'`“”‘’]+$/g, '');
+    return s;
+  }
+  /** captions 가 객체·배열·키 접두사 변형이어도 id→캡션 Map 으로 통일 */
+  function aiCaptionMap(raw) {
+    if (!raw) return new Map();
+    if (raw instanceof Map) return raw;
+    const map = new Map();
+    function add(k, v) {
+      const key = aiIdKey(k);
+      const c = aiCleanText(v);
+      if (key && c && !map.has(key)) map.set(key, c);
+    }
+    if (Array.isArray(raw)) {
+      raw.forEach(function (it) {
+        if (!it || typeof it !== 'object') return;
+        const id = it.id != null ? it.id : (it.photoId != null ? it.photoId : it.photo_id);
+        const c = it.caption != null ? it.caption : (it.text != null ? it.text : (it.ko != null ? it.ko : it.content));
+        add(id, c);
+      });
+      return map;
+    }
+    if (typeof raw === 'object') {
+      if (raw.captions && typeof raw.captions === 'object') {
+        aiCaptionMap(raw.captions).forEach(function (v, k) { if (!map.has(k)) map.set(k, v); });
+      }
+      if (raw.id != null && (raw.caption != null || raw.text != null)) add(raw.id, raw.caption != null ? raw.caption : raw.text);
+      Object.keys(raw).forEach(function (k) {
+        if (k === 'captions' || k === 'id' || k === 'photoId' || k === 'photo_id' || k === 'caption' || k === 'text') return;
+        let v = raw[k];
+        if (v && typeof v === 'object' && !Array.isArray(v)) {
+          v = v.caption != null ? v.caption : (v.text != null ? v.text : (v.ko != null ? v.ko : v.value));
+        }
+        add(k, v);
+      });
+    }
+    return map;
+  }
+  /** res.captions 에서 id(문자열·숫자·ID: 접두사·대소문자 변형 어느 쪽이든)의 한 줄 캡션을 꺼낸다 */
+  function aiCaptionFor(captions, id) {
+    const map = captions instanceof Map ? captions : aiCaptionMap(captions);
+    return map.get(aiIdKey(id)) || '';
+  }
+  /** res.best 가 문자열 배열·{id,caption} 객체 배열·객체 맵 어느 쪽이어도 [{id, caption}] 로 통일 */
+  function aiBestEntries(raw) {
+    const out = [];
+    function push(it) {
+      if (it == null) return;
+      if (typeof it === 'string') {
+        const id = aiIdRaw(it);
+        if (id) out.push({ id: id, caption: '' });
+        return;
+      }
+      if (typeof it === 'object') {
+        if (it.id != null || it.photoId != null || it.photo_id != null || it.photo != null) {
+          const id = aiIdRaw(it);
+          const cap = it.caption != null ? it.caption : (it.text != null ? it.text : (it.ko != null ? it.ko : it.ko_caption));
+          if (id) out.push({ id: id, caption: aiCleanText(cap) });
+        }
+      }
+    }
+    if (Array.isArray(raw)) {
+      raw.forEach(push);
+    } else if (typeof raw === 'string') {
+      const parts = raw.split(/[\n,]+/).map(function (s) { return s.trim(); }).filter(Boolean);
+      if (parts.length > 1) parts.forEach(push); else push(raw);
+    } else if (raw && typeof raw === 'object') {
+      if (raw.id != null || raw.photoId != null || raw.photo_id != null) push(raw);
+      else {
+        Object.keys(raw).forEach(function (k) {
+          const v = raw[k];
+          let cap = '';
+          if (v && typeof v === 'object') cap = v.caption != null ? v.caption : (v.text != null ? v.text : '');
+          else if (typeof v === 'string') cap = v;
+          const id = aiIdRaw(k);
+          if (id) out.push({ id: id, caption: aiCleanText(cap) });
+        });
+      }
+    }
+    return out;
+  }
+  /** dayTitles 키를 날짜(점·슬래시·대시 변형) 또는 DAY 1/1 인덱스로 매칭 */
+  function aiDayTitleLookup(raw, days) {
+    const out = {};
+    if (!raw) return out;
+    const byDate = new Map();
+    const byIndex = new Map();
+    function add(k, v) {
+      const title = aiCleanText(v);
+      if (!title) return;
+      const ks = String(k == null ? '' : k).trim().replace(/^[\s"'`“”‘’]+|[\s"'`“”‘’]+$/g, '');
+      const dm = /(\d{4})\s*[.\-\/년]\s*(\d{1,2})\s*[.\-\/월]\s*(\d{1,2})/.exec(ks) || /^(\d{4})(\d{2})(\d{2})$/.exec(ks);
+      if (dm) byDate.set(dm[1] + '-' + pad2(Number(dm[2])) + '-' + pad2(Number(dm[3])), title);
+      const im = /^(?:day\s*)?0*(\d+)$/i.exec(ks);
+      if (im) byIndex.set(Number(im[1]), title);
+    }
+    if (Array.isArray(raw)) raw.forEach(function (v, i) { add(String(i + 1), v); });
+    else if (typeof raw === 'object') Object.keys(raw).forEach(function (k) { add(k, raw[k]); });
+    (days || []).forEach(function (d, di) {
+      const t = byDate.get(d.date) || byIndex.get(di + 1);
+      if (t) out[d.date] = t;
+    });
+    return out;
+  }
+  /** 캡션 전용 보조 호출 — 선택된 best ID만 명시해 {"captions":{"id":"..."}} 요청 */
+  async function requestAiCaptions(ids, imgParts) {
+    const parts = [{ text: voyageCaptionPrompt(ids) }];
+    for (const id of ids) {
+      const p = state.photos.get(id);
+      if (!p) continue;
+      const meta = { id: p.id };
+      if (p.takenAt || p.date) meta.takenAt = p.takenAt || p.date;
+      if (p.lat != null && p.lng != null) meta.gps = Number(p.lat).toFixed(4) + ',' + Number(p.lng).toFixed(4);
+      if (p.place) meta.place = p.place;
+      parts.push({ text: JSON.stringify(meta) });
+      const ip = imgParts && imgParts.get(p.id);
+      if (ip) parts.push(ip);
+    }
+    const auxOpts = { timeout: 120000 };
+    const data = await geminiJson(parts, auxOpts);
+    return { data: data, usedModel: auxOpts.usedModel };
+  }
+  async function applyAiResult(res, cands, target, usedModel, opts) {
+    opts = opts || {};
     if (!res || typeof res !== 'object') throw { code: 'invalid_json' };
     const trip = state.trip;
-    const normId = function (x) { return String(x == null ? '' : x).trim(); };
-    const ids = new Set(cands.map(function (p) { return String(p.id); }));
-    let best = (Array.isArray(res.best) ? res.best : []).map(normId).filter(function (id) { return ids.has(id); });
-    best = best.filter(function (id, i) { return best.indexOf(id) === i; });
-    if (!best.length) throw { code: 'invalid_json' };
-    if (best.length > target) best = best.slice(0, target);
-    const bestSet = new Set(best);
+    const candByKey = new Map();
     cands.forEach(function (p) {
-      const keep = bestSet.has(String(p.id));
+      const k = aiIdKey(p.id);
+      if (k && !candByKey.has(k)) candByKey.set(k, p);
+    });
+    const capMap = aiCaptionMap(res.captions != null ? res.captions : res.caption);
+    const bestEntries = aiBestEntries(res.best != null ? res.best : (res.photos != null ? res.photos : (res.picks != null ? res.picks : [])));
+    const bestMatched = [];
+    const seenBest = new Set();
+    bestEntries.forEach(function (ent) {
+      const p = candByKey.get(aiIdKey(ent.id));
+      if (!p || seenBest.has(p.id)) return;
+      seenBest.add(p.id);
+      bestMatched.push(p.id);
+      if (ent.caption && !capMap.has(aiIdKey(p.id))) capMap.set(aiIdKey(p.id), ent.caption);
+    });
+    let best = bestMatched;
+    if (!best.length) throw { code: 'invalid_json' };
+    const limit = Number(target) || 0;
+    if (limit > 0 && best.length > limit) best = best.slice(0, limit);
+    const bestSet = new Set(best);
+    const cur = curOf(trip);
+    cur.source = 'ai';
+    const title = aiCleanText(res.title);
+    const subtitle = aiCleanText(res.subtitle != null ? res.subtitle : res.sub_title);
+    if (title) trip.title = title.slice(0, 80);
+    if (subtitle) trip.subtitle = subtitle.slice(0, 140);
+    const dayTitles = aiDayTitleLookup(res.dayTitles != null ? res.dayTitles : res.day_titles, trip.days);
+    Object.keys(dayTitles).forEach(function (date) {
+      const d = trip.days.find(function (day) { return day.date === date; });
+      if (d) d.title = dayTitles[date].slice(0, 90);
+    });
+    // best 외 사진은 AI 선택에서 제외한다 — target=0(전체)일 때도 45장 후보 밖의 사진이 keep으로 남아
+    // 캡션이 달린 best 사진이 저널 뒤쪽으로 밀리지 않도록 여행 전체 사진에 lock 을 건다.
+    tripPhotos(trip).forEach(function (p) {
+      const keep = bestSet.has(p.id);
       p.lock = keep ? 'keep' : 'out';
       p.lockReason = keep ? null : 'quota';
     });
-    const cur = curOf(trip);
-    cur.source = 'ai';
-    if (res.title && String(res.title).trim()) trip.title = String(res.title).trim().slice(0, 80);
-    if (res.subtitle && String(res.subtitle).trim()) trip.subtitle = String(res.subtitle).trim().slice(0, 140);
-    if (res.dayTitles && typeof res.dayTitles === 'object') {
-      const dt = {};
-      Object.keys(res.dayTitles).forEach(function (k) { dt[normId(k)] = res.dayTitles[k]; });
-      trip.days.forEach(function (d) {
-        const t = dt[normId(d.date)];
-        if (t && String(t).trim()) d.title = String(t).trim().slice(0, 90);
-      });
-    }
+    const order = new Map(best.map(function (id, i) { return [id, i]; }));
+    trip.days.forEach(function (d) {
+      const arr = d.photos || [];
+      const picks = arr.filter(function (id) { return order.has(id); }).sort(function (a, b) { return order.get(a) - order.get(b); });
+      const rest = arr.filter(function (id) { return !order.has(id); });
+      d.photos = picks.concat(rest);
+    });
+    const matched = new Set();
     let capN = 0;
-    if (res.captions && typeof res.captions === 'object') {
+    function applyCaptionMap(map, overwriteExisting) {
       best.forEach(function (id) {
-        const c = aiCaptionFor(res.captions, id);
         const p = state.photos.get(id);
-        if (p && c) { p.caption = c.slice(0, 140); markDirtyPhoto(p); capN += 1; }
+        if (!p) return;
+        const c = aiCaptionFor(map, id);
+        if (!c) return;
+        if (matched.has(id) && !overwriteExisting) return;
+        p.caption = c.slice(0, 140);
+        markDirtyPhoto(p);
+        if (!matched.has(id)) { matched.add(id); capN += 1; }
       });
     }
-    const coverId = (res.cover != null && ids.has(normId(res.cover)) && bestSet.has(normId(res.cover))) ? normId(res.cover) : best[0];
+    applyCaptionMap(capMap, true);
+    let captionRetried = false;
+    let captionRetryError = '';
+    if (best.length && (capN === 0 || capN * 2 < best.length)) {
+      captionRetried = true;
+      try {
+        if (opts.onCaptionRetry) await opts.onCaptionRetry();
+        const aux = await requestAiCaptions(best, opts.imgParts);
+        const auxData = aux && aux.data;
+        const auxMap = aiCaptionMap(auxData && auxData.captions != null ? auxData.captions : auxData);
+        applyCaptionMap(auxMap, false);
+        if (aux && aux.usedModel) usedModel = aux.usedModel;
+      } catch (e) { captionRetryError = (e && e.code) || 'failed'; }
+    }
+    const coverCand = candByKey.get(aiIdKey(res.cover != null ? res.cover : res.coverId));
+    const coverId = (coverCand && bestSet.has(coverCand.id)) ? coverCand.id : best[0];
     if (coverId) trip.coverPhotoId = coverId;
-    trip.ai = { at: Date.now(), model: usedModel || geminiConfig().model, best: best.slice(), title: trip.title || '', captions: capN };
+    trip.ai = { at: Date.now(), model: usedModel || geminiConfig().model, best: best.slice(), title: trip.title || '', captions: capN,
+      captionTotal: best.length, captionRetried: captionRetried };
+    if (captionRetryError) trip.ai.captionRetryError = captionRetryError;
     // applyCuration 이 표지·베스트를 확정하고, saveNow 로 여행(trip.title·subtitle·day.title)과 바뀐 사진(caption)을 IndexedDB 에 저장한 뒤
     // renderBook() · renderCurationSheet() 로 화면을 바로 다시 그린다.
-    await applyCuration({});
-    return { bestN: best.length, coverId: coverId, captions: capN };
+    const summary = await applyCuration({});
+    return { bestN: best.length, coverId: coverId, captions: capN, captionRetried: captionRetried,
+      captionRetryError: captionRetryError, saved: !summary || summary.saved !== false,
+      saveError: summary ? (summary.saveError || '') : '' };
   }
   let aiBusy = false;
   async function runAiCuration() {
@@ -1721,13 +1936,17 @@
     await nextFrame();
     try {
       const parts = [{ text: voyageAiPrompt(target, total) }];
+      const imgParts = new Map();
       let sentImages = 0;
       let done = 0;
       for (const p of cands) {
-        const gps = (p.lat != null && p.lng != null) ? ' | GPS ' + Number(p.lat).toFixed(4) + ',' + Number(p.lng).toFixed(4) : '';
-        parts.push({ text: 'ID:' + p.id + ' | ' + (p.takenAt || p.date || '') + gps + (p.place ? ' | ' + p.place : '') });
+        const meta = { id: p.id };
+        if (p.takenAt || p.date) meta.takenAt = p.takenAt || p.date;
+        if (p.lat != null && p.lng != null) meta.gps = Number(p.lat).toFixed(4) + ',' + Number(p.lng).toFixed(4);
+        if (p.place) meta.place = p.place;
+        parts.push({ text: JSON.stringify(meta) });
         const img = await makeThumbPart(p, 360);
-        if (img) { parts.push(img); sentImages += 1; }
+        if (img) { parts.push(img); imgParts.set(p.id, img); sentImages += 1; }
         done += 1;
         if (done === 1 || done === total || done % 3 === 0) {
           aiNote('후보 ' + total + '장 중 ' + done + '장 썸네일 준비…', false);
@@ -1741,9 +1960,27 @@
       await nextFrame();
       const aiOpts = { timeout: 120000 };
       const res = await geminiJson(parts, aiOpts);
-      const applied = await applyAiResult(res, cands, target, aiOpts.usedModel);
-      aiNote('✨ AI 편집장이 표지와 ' + applied.bestN + '장, 캡션 ' + applied.captions + '개를 골랐어요. 마음에 안 드는 컷은 여기서 바꿀 수 있어요.', false);
-      toast('✨ AI 편집장이 ' + applied.bestN + '장을 골랐어요');
+      const applied = await applyAiResult(res, cands, target, aiOpts.usedModel, {
+        imgParts: imgParts,
+        onCaptionRetry: async function () {
+          aiNote('캡션이 적게 돌아와 선택한 사진만 다시 요청하는 중…', false);
+          runBtn.textContent = '✨ 캡션 다시 받는 중…';
+          await nextFrame();
+        }
+      });
+      const capZero = applied.captions === 0;
+      const saveFailed = applied.saved === false;
+      if (capZero) {
+        aiNote('표지와 ' + applied.bestN + '장은 골랐지만 캡션은 0개만 반영됐어요 (응답 키/형식 불일치)' +
+          (saveFailed ? ' · 기기 저장에도 실패했어요 — 새로고침하면 사라질 수 있어요.' : ''), true);
+        toast('캡션은 0개만 반영됐어요 — 응답 키/형식 불일치');
+      } else if (saveFailed) {
+        aiNote('✨ AI 편집장이 표지와 ' + applied.bestN + '장, 캡션 ' + applied.captions + '개를 골랐지만 기기 저장에 실패했어요 — 새로고침하면 사라질 수 있어요.', true);
+        toast('AI 결과는 화면에 반영됐지만 기기 저장에 실패했어요');
+      } else {
+        aiNote('✨ AI 편집장이 표지와 ' + applied.bestN + '장, 캡션 ' + applied.captions + '개를 골랐어요. 마음에 안 드는 컷은 여기서 바꿀 수 있어요.', false);
+        toast('✨ AI 편집장이 ' + applied.bestN + '장을 골랐어요');
+      }
     } catch (err) {
       if (err && err.code === 'no_thumbs') {
         aiNote('사진 썸네일을 읽지 못했어요 — Worker 주소가 올바른지 확인해 주세요. 1단계 선별 결과는 그대로 유지돼요.', true);
@@ -1760,396 +1997,7 @@
   }
 
   /* ------------------------------------------------------------------------
-     11-b. GitHub 사진함 (비공개 저장소 직결) · 아이폰 단축어 가이드
-     ------------------------------------------------------------------------ */
-  var GH_LS = 'voyage.github.v1';
-  var GH_DEFAULT = { repo: 'cc1825/travel-photos', branch: 'main', path: 'trips/' };
-  var GH_API = 'https://api.github.com';
-  var ghFolders = [];
-  var ghBusy = false;
-  var ghLoading = false;
-
-  function ghConfig() {
-    const raw = readLS(GH_LS, null) || {};
-    const repo = String(raw.repo || GH_DEFAULT.repo).trim() || GH_DEFAULT.repo;
-    const branch = String(raw.branch || GH_DEFAULT.branch).trim() || GH_DEFAULT.branch;
-    let path = String(raw.path == null ? GH_DEFAULT.path : raw.path).trim();
-    path = path.replace(/^\/+|\/+$/g, '');
-    return { token: cleanKey(raw.token), repo: repo, branch: branch, path: path };
-  }
-  function ghReady() { return Boolean(ghConfig().token); }
-  function ghTokenTail(t) { const s = String(t || ''); return s ? s.slice(-4) : ''; }
-  function ghRepoParts(repo) {
-    const m = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/.exec(String(repo || '').trim());
-    return m ? { owner: m[1], name: m[2] } : null;
-  }
-  function ghTokenProblem(key) {
-    const t = cleanKey(key);
-    if (!t) return 'empty';
-    if (/\s/.test(t)) return 'space';
-    const fine = new RegExp('^github' + '_pat_' + '[A-Za-z0-9_]{20,}$');
-    const classic = new RegExp('^gh' + '[pousr]_' + '[A-Za-z0-9]{20,}$');
-    if (!fine.test(t) && !classic.test(t)) return 'format';
-    return '';
-  }
-  function encPath(p) {
-    return String(p || '').split('/').filter(Boolean).map(encodeURIComponent).join('/');
-  }
-  function joinPath(a, b) {
-    const x = String(a || '').replace(/^\/+|\/+$/g, '');
-    const y = String(b || '').replace(/^\/+|\/+$/g, '');
-    return x && y ? x + '/' + y : (x || y);
-  }
-  function ghContentsUrl(cfg, p, ref) {
-    const parts = ghRepoParts(cfg.repo);
-    const base = GH_API + '/repos/' + parts.owner + '/' + parts.name + '/contents';
-    const tail = p ? '/' + encPath(p) : '';
-    return base + tail + (ref === false ? '' : ('?ref=' + encodeURIComponent(ref || cfg.branch || 'main')));
-  }
-  async function ghFetch(url, token, accept, opts) {
-    opts = opts || {};
-    const headers = Object.assign({ 'Authorization': 'Bearer ' + token, 'Accept': accept || 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' }, opts.headers || {});
-    let res;
-    try { res = await fetch(url, { method: opts.method || 'GET', headers: headers, body: opts.body, cache: 'no-store' }); }
-    catch (e) { throw { status: 0, message: 'network' }; }
-    return res;
-  }
-  async function ghErrFrom(res) {
-    let msg = '';
-    try { const d = await res.json(); msg = (d && d.message) || ''; } catch (e) {}
-    return { status: res.status, message: msg || res.statusText || '' };
-  }
-  function ghErrorText(err) {
-    const s = (err && err.status) || 0;
-    const m = (err && err.message) || '';
-    if (s === 401) return '토큰이 올바르지 않아요 (401). 토큰을 다시 붙여 넣거나 새로 만들어 주세요.';
-    if (s === 403) return /rate limit/i.test(m) ? 'GitHub 요청 한도를 넘었어요 (403). 잠시 뒤 다시 시도해 주세요.' : '이 저장소에 접근할 수 없어요 (403). 토큰의 Repository access와 Contents: Read and write 권한을 확인해 주세요.';
-    if (s === 404) return '저장소를 찾을 수 없어요 (404). 비공개 저장소라면 토큰의 Repository access에 ' + ghConfig().repo + '가 들어 있는지 확인해 주세요.';
-    if (s === 0) return 'GitHub에 연결하지 못했어요 — 네트워크를 확인해 주세요.';
-    return 'GitHub 요청에 실패했어요 (' + s + ')' + (m ? ' — ' + m : '');
-  }
-  async function ghGetRepo(cfg) {
-    const parts = ghRepoParts(cfg.repo);
-    const res = await ghFetch(GH_API + '/repos/' + parts.owner + '/' + parts.name, cfg.token, 'application/vnd.github+json');
-    if (!res.ok) throw await ghErrFrom(res);
-    return res.json();
-  }
-  async function ghListDir(cfg, dirPath) {
-    const res = await ghFetch(ghContentsUrl(cfg, dirPath), cfg.token, 'application/vnd.github+json');
-    if (res.status === 404) return null;
-    if (!res.ok) throw await ghErrFrom(res);
-    const data = await res.json();
-    return Array.isArray(data) ? data : [];
-  }
-  function ghSortImages(list) {
-    return (list || []).filter(function (e) { return e && e.type === 'file' && IMG_EXT_RE.test(e.name || ''); })
-      .sort(function (a, b) { return String(a.name).localeCompare(String(b.name)); });
-  }
-  async function ghScanFolders(cfg) {
-    const entries = await ghListDir(cfg, cfg.path);
-    const list = entries || [];
-    const dirs = list.filter(function (e) { return e && e.type === 'dir'; })
-      .sort(function (a, b) { return String(a.name).localeCompare(String(b.name)); });
-    const rootImgs = ghSortImages(list);
-    const folders = [];
-    for (const d of dirs) {
-      const dpath = d.path || joinPath(cfg.path, d.name);
-      let kids = null;
-      try { kids = await ghListDir(cfg, dpath); } catch (e) { kids = null; }
-      const imgs = ghSortImages(kids || []).map(function (k) { return { name: k.name, path: k.path || joinPath(dpath, k.name) }; });
-      folders.push({ name: d.name, path: dpath, images: imgs });
-    }
-    if (rootImgs.length) {
-      folders.push({ name: '(루트 사진)', path: cfg.path, root: true, images: rootImgs.map(function (k) { return { name: k.name, path: k.path || joinPath(cfg.path, k.name) }; }) });
-    }
-    return folders;
-  }
-  function b64ToBlob(b64, type) {
-    const clean = String(b64 || '').replace(/\s+/g, '');
-    const bin = atob(clean);
-    const len = bin.length;
-    const bytes = new Uint8Array(len);
-    for (let i = 0; i < len; i += 1) bytes[i] = bin.charCodeAt(i);
-    return new Blob([bytes], { type: type || 'application/octet-stream' });
-  }
-  async function ghGetRaw(cfg, filePath) {
-    const res = await ghFetch(ghContentsUrl(cfg, filePath, cfg.branch), cfg.token, 'application/vnd.github.raw+json');
-    if (!res.ok) throw await ghErrFrom(res);
-    const ct = String(res.headers.get('content-type') || '').toLowerCase();
-    if (ct.indexOf('application/json') >= 0) {
-      const data = await res.json();
-      if (data && typeof data.content === 'string' && data.encoding === 'base64') return b64ToBlob(data.content, mimeFromName(filePath));
-      throw { status: 415, message: (data && data.message) || 'unexpected response' };
-    }
-    return res.blob();
-  }
-
-  const ghEls = {
-    sheet: githubSheet, repo: $('#ghRepo'), branch: $('#ghBranch'), path: $('#ghPath'),
-    token: $('#ghTokenInput'), connect: $('#ghConnect'), clear: $('#ghClear'), state: $('#ghState'),
-    note: $('#ghNote'), folders: $('#ghFolders'), listSub: $('#ghListSub'), backup: $('#ghBackup')
-  };
-  function ghNoteMsg(text, isError, isBusy) {
-    if (!ghEls.note) return;
-    ghEls.note.textContent = text || '';
-    ghEls.note.className = 'gh-note' + (text ? (isError ? ' is-error' : (isBusy ? '' : ' is-ok')) : '');
-  }
-  function renderGithubState() {
-    const cfg = ghConfig();
-    const saved = Boolean(cfg.token);
-    if (ghEls.state) {
-      ghEls.state.hidden = !saved;
-      ghEls.state.textContent = saved ? ('연결됨 · 끝 4자리 ' + ghTokenTail(cfg.token) + ' · ' + cfg.repo) : '';
-    }
-  }
-  function syncGithubForm() {
-    const cfg = ghConfig();
-    if (ghEls.repo) ghEls.repo.value = cfg.repo;
-    if (ghEls.branch) ghEls.branch.value = cfg.branch;
-    if (ghEls.path) ghEls.path.value = cfg.path ? (cfg.path + '/') : '';
-    if (ghEls.token) {
-      ghEls.token.value = '';
-      ghEls.token.placeholder = cfg.token ? ('저장된 토큰 사용 중 · 끝 4자리 ' + ghTokenTail(cfg.token)) : '토큰을 붙여 넣기';
-    }
-    renderGithubState();
-  }
-  function renderGithubFolders(folders, emptyMsg) {
-    ghFolders = folders || [];
-    if (!ghEls.folders) return;
-    if (!ghFolders.length) {
-      ghEls.folders.innerHTML = '<div class="gh-empty">' + esc(emptyMsg || '사진이 있는 여행 폴더가 없어요.') + '</div>';
-      if (ghEls.listSub) ghEls.listSub.textContent = '';
-      return;
-    }
-    const total = ghFolders.reduce(function (n, f) { return n + f.images.length; }, 0);
-    if (ghEls.listSub) ghEls.listSub.textContent = ghFolders.length + '개 폴더 · 사진 ' + total + '장';
-    ghEls.folders.innerHTML = ghFolders.map(function (f) {
-      const n = f.images.length;
-      return '<div class="gh-folder" data-gh-folder="' + esc(f.name) + '">' +
-        '<span class="gh-folder-ico" aria-hidden="true">' + (f.root ? '📄' : '📁') + '</span>' +
-        '<span class="gh-folder-info"><b>' + esc(f.name) + '</b><i>' + esc(f.path || '') + ' · 사진 ' + n + '장</i></span>' +
-        '<button class="gh-folder-btn" type="button" data-gh-load="' + esc(f.name) + '"' + (n ? '' : ' disabled') + '>' + (n ? '이 여행 불러오기' : '비어 있음') + '</button>' +
-      '</div>';
-    }).join('');
-  }
-  async function ghConnect(opts) {
-    opts = opts || {};
-    if (ghBusy) return;
-    const typed = cleanKey(ghEls.token.value);
-    const repoInput = String(ghEls.repo.value || '').trim() || GH_DEFAULT.repo;
-    const branch = String(ghEls.branch.value || '').trim() || GH_DEFAULT.branch;
-    const path = String(ghEls.path.value == null ? GH_DEFAULT.path : ghEls.path.value).trim().replace(/^\/+|\/+$/g, '');
-    const saved = ghConfig();
-    const token = typed || saved.token;
-    if (!token) { ghNoteMsg('토큰을 먼저 붙여 넣어 주세요 — 위 권한 안내대로 만들면 금방이에요.', true); ghEls.token.focus(); return; }
-    if (typed) {
-      const prob = ghTokenProblem(typed);
-      if (prob === 'space') { ghNoteMsg('토큰 가운데에 공백이 있어요 — 다시 복사해 붙여 넣어 주세요.', true); return; }
-      if (prob === 'format') { ghNoteMsg('토큰 형식이 아니에요 — GitHub에서 만든 토큰 전체를 붙여 넣어 주세요.', true); return; }
-    }
-    const parts = ghRepoParts(repoInput);
-    if (!parts) { ghNoteMsg('저장소는 owner/repo 형식으로 적어 주세요 (예: cc1825/travel-photos).', true); return; }
-    const cfg = { token: token, repo: parts.owner + '/' + parts.name, branch: branch, path: path };
-    ghBusy = true;
-    if (ghEls.connect) ghEls.connect.disabled = true;
-    ghNoteMsg(opts.silent ? '' : '연결을 확인하고 있어요…', false, true);
-    ghEls.folders.innerHTML = '<div class="gh-empty">GitHub에 연결하는 중…</div>';
-    try {
-      await ghGetRepo(cfg);
-      const folders = await ghScanFolders(cfg);
-      writeLS(GH_LS, cfg);
-      ghEls.token.value = '';
-      syncGithubForm();
-      const emptyMsg = '<b>' + esc((cfg.path || '저장소 루트') + '/') + '</b> 폴더에 사진이 아직 없어요 — 📱 단축어로 사진을 올리면 여기에 여행 폴더가 생겨요.';
-      renderGithubFolders(folders, emptyMsg);
-      ghNoteMsg(folders.length ? '연결됐어요 — 여행 폴더를 하나 골라 불러오세요.' : '연결은 됐지만 사진이 있는 여행 폴더가 아직 없어요. 단축어로 먼저 사진을 모아 보세요.', false);
-    } catch (err) {
-      renderGithubFolders([], '연결하지 못했어요 — 위 안내를 확인하고 다시 시도해 주세요.');
-      ghNoteMsg('연결하지 못했어요 — ' + ghErrorText(err), true);
-      renderGithubState();
-    } finally {
-      ghBusy = false;
-      if (ghEls.connect) ghEls.connect.disabled = false;
-    }
-  }
-  let ghClearConfirm = false, ghClearTimer = null;
-  function resetGhClear() {
-    ghClearConfirm = false;
-    clearTimeout(ghClearTimer);
-    if (ghEls.clear) { ghEls.clear.classList.remove('confirm'); ghEls.clear.textContent = '토큰 지우기'; }
-  }
-  function ghClearToken() {
-    if (!ghReady()) { ghNoteMsg('지울 토큰이 없어요.', false); return; }
-    if (!ghClearConfirm) {
-      ghClearConfirm = true;
-      ghEls.clear.classList.add('confirm');
-      ghEls.clear.textContent = '한 번 더 누르면 지워져요';
-      clearTimeout(ghClearTimer);
-      ghClearTimer = setTimeout(resetGhClear, 2600);
-      return;
-    }
-    resetGhClear();
-    writeLS(GH_LS, null);
-    ghEls.token.value = '';
-    syncGithubForm();
-    renderGithubFolders([], '토큰을 지웠어요 — 다시 연결하면 폴더 목록이 나타나요.');
-    ghNoteMsg('토큰을 지웠어요. 이 브라우저에서 GitHub 연결이 해제됐어요.', false);
-    toast('GitHub 토큰을 지웠어요');
-  }
-  async function ghLoadFolder(name) {
-    if (ghLoading) return;
-    const folder = ghFolders.find(function (f) { return f.name === name; });
-    if (!folder || !folder.images.length) { toast('이 폴더에는 사진이 없어요'); return; }
-    const cfg = ghConfig();
-    if (!cfg.token) { ghNoteMsg('토큰을 먼저 입력해 주세요.', true); return; }
-    ghLoading = true;
-    ghEls.folders.querySelectorAll('[data-gh-load]').forEach(function (b) { b.disabled = true; });
-    const total = folder.images.length;
-    ghEls.sheet.hidden = true;
-    showBusy(true, 'GitHub 사진함에서 내려받는 중 · 0 / ' + total + '장', 0.01);
-    const files = [];
-    let failed = 0;
-    let lastErr = null;
-    for (let i = 0; i < total; i += 1) {
-      const item = folder.images[i];
-      setBusy('GitHub 사진함에서 내려받는 중 · ' + (i + 1) + ' / ' + total + '장 · ' + item.name, 0.02 + ((i + 1) / total) * 0.1);
-      try {
-        const blob = await ghGetRaw(cfg, item.path);
-        let f;
-        try { f = new File([blob], item.name, { type: mimeFromName(item.name) }); }
-        catch (e) { f = blob; try { Object.defineProperty(f, 'name', { value: item.name }); } catch (e2) {} }
-        files.push(f);
-      } catch (e) { failed += 1; lastErr = e; console.warn('[github] fetch failed', item.name, e); }
-      if (i % 2 === 1) await nextFrame();
-    }
-    ghLoading = false;
-    if (!files.length) {
-      showBusy(false);
-      ghEls.sheet.hidden = false;
-      renderGithubFolders(ghFolders);
-      ghNoteMsg('사진을 내려받지 못했어요 — ' + ghErrorText(lastErr), true);
-      return;
-    }
-    const mode = state.uploadMode || ((state.trip && state.trip.isSample) ? 'new' : 'add');
-    await handleFiles(files, mode, { extraFailed: failed, openCuration: true });
-  }
-  function ghFolderForTrip(trip) {
-    const date = (trip.days && trip.days[0] && trip.days[0].date) || localDateStr(new Date());
-    const d = parseDateStr(date);
-    return 'trip-' + d.getFullYear() + pad2(d.getMonth() + 1) + pad2(d.getDate());
-  }
-  async function ghBackupCurrent() {
-    if (ghBusy) return;
-    if (!ghReady()) { ghNoteMsg('먼저 토큰을 넣고 연결 확인을 해 주세요.', true); return; }
-    const trip = state.trip;
-    if (!trip || trip.isSample) { ghNoteMsg('먼저 내 여행을 열어 주세요 — 샘플 여행은 백업하지 않아요.', true); return; }
-    const photos = tripPhotos(trip).filter(isKeptPhoto).filter(function (p) { return Boolean(p.blob); });
-    if (!photos.length) { ghNoteMsg('백업할 사진이 없어요.', true); return; }
-    const cfg = ghConfig();
-    const folder = ghFolderForTrip(trip);
-    const dir = joinPath(cfg.path, folder);
-    ghBusy = true;
-    ghEls.backup.disabled = true;
-    ghNoteMsg('GitHub 사진함 ' + dir + '/ 에 백업하고 있어요…', false, true);
-    const existing = {};
-    try { const ex = await ghListDir(cfg, dir); (ex || []).forEach(function (e) { if (e && e.name) existing[e.name] = e.sha; }); } catch (e) {}
-    let ok = 0, fail = 0;
-    for (let i = 0; i < photos.length; i += 1) {
-      const p = photos[i];
-      const fname = 'photo-' + pad2(i + 1) + '.jpg';
-      try {
-        const dataUrl = await blobToDataURL(p.blob);
-        const b64 = String(dataUrl).split(',')[1] || '';
-        const body = { message: 'Voyage backup · ' + (trip.title || 'trip'), content: b64, branch: cfg.branch };
-        if (existing[fname]) body.sha = existing[fname];
-        const res = await ghFetch(ghContentsUrl(cfg, joinPath(dir, fname), false), cfg.token, 'application/vnd.github+json', {
-          method: 'PUT', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' }
-        });
-        if (res.ok) ok += 1; else fail += 1;
-      } catch (e) { fail += 1; console.warn('[github] backup failed', fname, e); }
-      if (i % 2 === 1) await nextFrame();
-    }
-    ghBusy = false;
-    ghEls.backup.disabled = false;
-    if (ok) {
-      ghNoteMsg('현재 여행 ' + ok + '장을 GitHub 사진함 ' + dir + '/ 에 저장했어요.' + (fail ? ' (' + fail + '장은 실패)' : ''), false);
-      toast('GitHub 사진함에 ' + ok + '장을 백업했어요');
-      try { const folders = await ghScanFolders(cfg); renderGithubFolders(folders, '사진이 있는 여행 폴더가 없어요.'); } catch (e) {}
-    } else {
-      ghNoteMsg('백업하지 못했어요 — 토큰의 Contents: Read and write 권한을 확인해 주세요.', true);
-    }
-  }
-  function openGithubSheet() {
-    uploadSheet.hidden = true;
-    ghEls.sheet.hidden = false;
-    syncGithubForm();
-    ghNoteMsg('', false, true);
-    if (ghReady()) {
-      ghEls.folders.innerHTML = '<div class="gh-empty">저장된 토큰으로 여행 폴더를 찾는 중…</div>';
-      ghConnect({ silent: true });
-    } else {
-      ghEls.folders.innerHTML = '<div class="gh-empty">토큰을 넣고 <b>연결 확인</b>을 누르면 <code>' + esc(GH_DEFAULT.path) + '</code> 폴더 목록이 여기에 나타나요.</div>';
-      if (ghEls.listSub) ghEls.listSub.textContent = '';
-    }
-  }
-  function closeGithubSheet() { ghEls.sheet.hidden = true; }
-  function openShortcutSheet() { shortcutSheet.hidden = false; }
-  function closeShortcutSheet() { shortcutSheet.hidden = true; }
-  function copyText(text, btn) {
-    const done = function (ok) {
-      if (btn) {
-        const old = btn.dataset.label || btn.textContent;
-        btn.dataset.label = old;
-        btn.textContent = ok ? '복사됨 ✓' : '복사 실패';
-        btn.classList.toggle('copied', ok);
-        clearTimeout(btn.__copyTimer);
-        btn.__copyTimer = setTimeout(function () { btn.textContent = old; btn.classList.remove('copied'); }, 1800);
-      }
-      toast(ok ? '복사했어요 — 단축어에 붙여 넣으세요' : '복사하지 못했어요 — 길게 눌러 직접 복사해 주세요');
-    };
-    const fallback = function () {
-      try {
-        const ta = document.createElement('textarea');
-        ta.value = text; ta.setAttribute('readonly', '');
-        ta.style.position = 'fixed'; ta.style.top = '-1000px'; ta.style.opacity = '0';
-        document.body.appendChild(ta); ta.select();
-        const ok = document.execCommand('copy');
-        ta.remove();
-        done(ok);
-      } catch (e) { done(false); }
-    };
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(function () { done(true); }, fallback);
-    } else fallback();
-  }
-  function bindGithubEvents() {
-    uploadSheet.addEventListener('click', function (e) {
-      if (e.target.closest('#upGithub')) { openGithubSheet(); return; }
-      if (e.target.closest('#upShortcutGuide')) { openShortcutSheet(); return; }
-    });
-    shortcutSheet.addEventListener('click', function (e) {
-      if (e.target === shortcutSheet || e.target.closest('[data-close]')) { closeShortcutSheet(); return; }
-      const cp = e.target.closest('[data-copy]');
-      if (cp) {
-        const el = document.getElementById(cp.dataset.copy);
-        if (el) copyText(el.textContent, cp);
-        return;
-      }
-    });
-    ghEls.sheet.addEventListener('click', function (e) {
-      if (e.target === ghEls.sheet || e.target.closest('[data-close]')) { closeGithubSheet(); return; }
-      if (e.target.closest('#ghConnect')) { ghConnect({}); return; }
-      if (e.target.closest('#ghClear')) { ghClearToken(); return; }
-      if (e.target.closest('#ghShortcutLink')) { openShortcutSheet(); return; }
-      if (e.target.closest('#ghBackup')) { ghBackupCurrent(); return; }
-      const load = e.target.closest('[data-gh-load]');
-      if (load && !load.disabled) { ghLoadFolder(load.dataset.ghLoad); return; }
-    });
-    if (ghEls.token) ghEls.token.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); ghConnect({}); } });
-  }
-
-  /* ------------------------------------------------------------------------
-     11-f. Google 포토 앨범 링크 (v4)
+     11-b. Google 포토 앨범 링크
      앨범 링크 → Cloudflare Worker(/album, /album?cursor=, /thumb) → 날짜별 매거진
      · 3333장처럼 큰 앨범은 날짜·시간대 균형으로 GPHOTO_MAX(480)장을 골라 분석
      · IndexedDB 에는 사진 바이너리 없이 메타·URL 만 (w1600 표시 / w400 분석)
@@ -2797,7 +2645,7 @@
   }
 
   /* ------------------------------------------------------------------------
-     12-b. 업로드 모달 · 아이폰 단축어 가이드 · 선별(큐레이션) 시트 UI
+     12-b. 사진 추가 모달 · 선별(큐레이션) 시트 UI
      ------------------------------------------------------------------------ */
   const curSheetEls = {
     summary: $('#curSummary'), keepN: $('#curKeepN'), outN: $('#curOutN'), body: $('#curBody'),
@@ -2983,13 +2831,6 @@
       if (e.target.closest('#upPick')) {
         const mode = state.uploadMode || ((state.trip && state.trip.isSample) ? 'new' : 'add');
         pickFiles(mode);
-        return;
-      }
-      if (e.target.closest('#upPickZip')) {
-        const mode = state.uploadMode || ((state.trip && state.trip.isSample) ? 'new' : 'add');
-        state.uploadMode = mode;
-        zipInput.value = '';
-        zipInput.click();
         return;
       }
     });
@@ -3207,7 +3048,6 @@
     btnPrint.addEventListener('click', printBook);
     btnAddPhotos.addEventListener('click', function () { openUploadSheet(state.trip && state.trip.isSample ? 'new' : 'add'); });
     bindSheetEvents();
-    bindGithubEvents();
     btnLibrary.addEventListener('click', openLibrary);
 
     // book delegated
@@ -3302,10 +3142,6 @@
       const files = fileInput.files;
       if (files && files.length) handleFiles(files, state.uploadMode || 'add');
     });
-    zipInput.addEventListener('change', function () {
-      const files = zipInput.files;
-      if (files && files.length) handleFiles(files, state.uploadMode || 'add');
-    });
     jsonInput.addEventListener('change', function () {
       const f = jsonInput.files && jsonInput.files[0];
       if (f) importJsonFile(f);
@@ -3330,8 +3166,6 @@
     // keyboard
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape') {
-        if (!shortcutSheet.hidden) { closeShortcutSheet(); return; }
-        if (!githubSheet.hidden) { closeGithubSheet(); return; }
         if (!uploadSheet.hidden) { closeUploadSheet(); return; }
         if (!curationSheet.hidden) { closeCurationSheet(); return; }
         if (!photoSheet.hidden) { closePhotoSheet(); return; }
@@ -3343,7 +3177,7 @@
       const ae = document.activeElement;
       const editing = ae && (ae.isContentEditable || ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT');
       if (editing) return;
-      if (!photoSheet.hidden || !librarySheet.hidden || !curationSheet.hidden || !uploadSheet.hidden || !githubSheet.hidden || !shortcutSheet.hidden) return;
+      if (!photoSheet.hidden || !librarySheet.hidden || !curationSheet.hidden || !uploadSheet.hidden) return;
       if (e.key === 'ArrowRight') { e.preventDefault(); next(); }
       else if (e.key === 'ArrowLeft') { e.preventDefault(); prev(); }
     });
@@ -3411,8 +3245,6 @@
       geminiKeyProblem: geminiKeyProblem, geminiError: geminiError, geminiReady: geminiReady, geminiConfig: geminiConfig,
       geminiModelChain: geminiModelChain, geminiNormModel: geminiNormModel, makeThumbPart: makeThumbPart,
       openCurationSheet: openCurationSheet, openUploadSheet: openUploadSheet, renderCurationSheet: renderCurationSheet,
-      ghConfig: ghConfig, ghReady: ghReady, ghTokenProblem: ghTokenProblem, ghErrorText: ghErrorText,
-      ghFoldersList: function () { return ghFolders; }, openGithubSheet: openGithubSheet, openShortcutSheet: openShortcutSheet,
       gpConfig: gpConfig, gpWorkerBase: gpWorkerBase, gpSaveWorker: gpSaveWorker, gpAlbumUrlProblem: gpAlbumUrlProblem,
       gpErrorText: gpErrorText, gpLoadAlbum: gpLoadAlbum, gpSampleImages: gpSampleImages, gpAnalyzePhotos: gpAnalyzePhotos, gpThumbUrl: gpThumbUrl,
       photoThumb: photoThumb, analyzePhoto: analyzePhoto, parseLatLng: parseLatLng

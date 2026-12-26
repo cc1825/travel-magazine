@@ -84,21 +84,21 @@
     </div>
   </div>
 
-  <!-- 사진 가져오기 모달 (GitHub 사진함 · 사진첩 · ZIP) -->
+  <!-- 사진 추가 모달 -->
   <div class="sheet-backdrop" id="uploadSheet" hidden>
-    <div class="sheet upload-sheet" role="dialog" aria-modal="true" aria-label="사진 가져오기">
+    <div class="sheet upload-sheet" role="dialog" aria-modal="true" aria-label="사진 추가">
       <button class="sheet-close" data-close="uploadSheet" type="button" aria-label="닫기">×</button>
-      <p class="kicker">IMPORT</p>
-      <h2 class="up-title serif">사진 가져오기</h2>
-      <p class="up-lead">사진을 하나씩 고를 필요 없어요. 300장까지 그대로 부어 넣으면 《Voyage》가 알아서 <b>기간·장소 필터 → 중복·흔들림 제거 → 베스트 N장</b>을 골라 드려요.</p>
+      <p class="kicker">ADD PHOTOS</p>
+      <h2 class="up-title serif">사진 추가</h2>
+      <p class="up-lead">사진은 이 브라우저 안에서만 정리되고, 공개 저장소에는 아무것도 올라가지 않아요.</p>
       <div class="up-gphoto" id="upGphoto">
         <div class="upg-head">
           <span class="upg-ico" aria-hidden="true">🖼️</span>
-          <span class="upg-title"><b>구글 포토 앨범 링크</b><em>NEW</em></span>
-          <span class="upg-sub">앨범 링크만 붙여넣으면 날짜별로 사진을 전부 불러와 매거진으로 엮어요</span>
+          <span class="upg-title"><b>구글 포토 공유 링크</b></span>
+          <span class="upg-sub">공유 링크만 붙여넣으면 날짜별로 사진을 불러와 매거진으로 엮어요</span>
         </div>
         <div class="upg-row">
-          <input id="gpUrl" type="url" inputmode="url" autocomplete="off" spellcheck="false" aria-label="구글 포토 앨범 링크" placeholder="https://photos.app.goo.gl/…">
+          <input id="gpUrl" type="url" inputmode="url" autocomplete="off" spellcheck="false" aria-label="구글 포토 공유 링크" placeholder="https://photos.app.goo.gl/…">
           <button id="gpLoad" class="upg-go" type="button"><span aria-hidden="true">↓</span> 앨범 불러오기</button>
         </div>
         <p class="upg-state" id="gpState" role="status" aria-live="polite"></p>
@@ -116,124 +116,9 @@
         </div>
       </div>
       <div class="up-actions">
-        <button class="up-primary up-github" id="upGithub" type="button"><span aria-hidden="true">🐙</span> GitHub 사진함에서 가져오기</button>
-        <button class="up-pick" id="upPick" type="button"><span aria-hidden="true">📷</span> 사진첩에서 한꺼번에 고르기</button>
-        <button class="up-secondary" id="upPickZip" type="button">파일 / ZIP으로 올리기</button>
+        <button class="up-pick" id="upPick" type="button"><span aria-hidden="true">📷</span> 기기에서 사진 파일 선택</button>
       </div>
-      <div class="photo-tips" id="photoTips">
-        <ol class="pt-steps">
-          <li><b>1</b><span>열린 아이폰 사진첩 검색창에 <code>2026년 12월</code>, <code>1월 17일</code> 같은 날짜나 <code>홍콩</code>, <code>디즈니</code> 같은 장소를 입력</span></li>
-          <li><b>2</b><span>날짜별 묶음에서 여러 장을 <b>손가락으로 쭉 드래그 선택</b> → <code>추가</code></span></li>
-          <li><b>3</b><span>100~300장을 그대로 올리면 기간·지역 필터로 추리고, 중복·흔들림을 걸러 베스트 N장을 골라요</span></li>
-        </ol>
-      </div>
-      <div class="up-shortcut" id="shortcutGuide">
-        <button class="up-shortcut-btn" id="upShortcutGuide" type="button">
-          <span class="usc-ico" aria-hidden="true">📱</span>
-          <span class="usc-body">
-            <b>아이폰 단축어 세팅 <em>(드래그·압축 0번)</em></b>
-            <i>날짜만 묻고 300장을 GitHub 사진함으로 한 번에 — 복사 버튼 포함 단계별 안내</i>
-          </span>
-          <span class="usc-go" aria-hidden="true">보기 →</span>
-        </button>
-      </div>
-      <p class="up-note">사진은 이 브라우저 안에서만 처리돼요 · GitHub 사진함은 이 기기에 저장한 토큰으로 직접 읽어와요 · 공개 저장소에는 토큰을 올리지 않아요</p>
-    </div>
-  </div>
-
-  <!-- 아이폰 단축어 1-탭 자동 수집 가이드 (복사 버튼 포함) -->
-  <div class="sheet-backdrop" id="shortcutSheet" hidden>
-    <div class="sheet shortcut-sheet" role="dialog" aria-modal="true" aria-label="아이폰 단축어 세팅">
-      <button class="sheet-close" data-close="shortcutSheet" type="button" aria-label="닫기">×</button>
-      <p class="kicker">SHORTCUTS · 1-TAP 수집</p>
-      <h2 class="sc-title serif">아이폰 단축어 세팅 <small>드래그·압축 0번</small></h2>
-      <p class="sc-lead">사진을 고르지 않고 <b>날짜만 묻는 단축어 하나</b>로 300장을 비공개 GitHub 사진함에 차곡차곡 쌓아요.</p>
-      <div class="sc-token">
-        <div class="sc-token-head">
-          <span class="sc-num">0</span>
-          <div class="sc-tok-text">
-            <b>GitHub 토큰 하나 만들기</b>
-            <span>권한은 딱 두 줄 — ① Repository access: <b>Only select repositories</b> → <code>cc1825/travel-photos</code> ② Permissions: <b>Contents: Read and write</b></span>
-          </div>
-        </div>
-        <a class="sc-token-link" id="scTokenLink" href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">토큰 만들기 → github.com/settings/personal-access-tokens/new</a>
-      </div>
-      <ol class="sc-steps">
-        <li>
-          <span class="sc-num">1</span>
-          <div><b>날짜 묻기</b><span><code>시작일</code>, <code>종료일</code>을 물어봐요 (또는 <code>위치</code> 필터)</span></div>
-        </li>
-        <li>
-          <span class="sc-num">2</span>
-          <div><b>사진 찾기</b><span><code>촬영 날짜</code>가 <code>시작일</code> ~ <code>종료일</code> 사이인 사진만</span></div>
-        </li>
-        <li>
-          <span class="sc-num">3</span>
-          <div class="sc-step-rep">
-            <b>각 항목에 대해 반복</b>
-            <ol class="sc-substeps">
-              <li><span class="sc-tag">이미지 크기 조절</span> → 긴 변 <code>1600</code> px</li>
-              <li><span class="sc-tag">이미지 변환</span> → <code>JPEG</code> · <b>메타데이터 유지 체크!</b></li>
-              <li><span class="sc-tag">Base64 인코딩</span> → 줄바꿈 <code>없음</code></li>
-              <li><span class="sc-tag">URL 콘텐츠 가져오기</span> (<code>PUT</code>) — 아래 URL · 헤더 · 본문을 복사해 넣기</li>
-            </ol>
-            <div class="sc-copy-block">
-              <div class="sc-copy-head"><span>URL</span><button class="sc-copy-btn" type="button" data-copy="scUrl">복사</button></div>
-              <code class="sc-copy-val" id="scUrl">https://api.github.com/repos/cc1825/travel-photos/contents/trips/[여행폴더명]/[파일명].jpg</code>
-            </div>
-            <div class="sc-copy-block">
-              <div class="sc-copy-head"><span>헤더 (Headers)</span><button class="sc-copy-btn" type="button" data-copy="scHeaders">복사</button></div>
-              <code class="sc-copy-val" id="scHeaders">Authorization: Bearer [내_토큰]
-Accept: application/vnd.github+json</code>
-            </div>
-            <div class="sc-copy-block">
-              <div class="sc-copy-head"><span>본문 JSON (Body)</span><button class="sc-copy-btn" type="button" data-copy="scBody">복사</button></div>
-              <code class="sc-copy-val" id="scBody">{"message":"add photo","content":"[Base64]"}</code>
-            </div>
-          </div>
-        </li>
-      </ol>
-      <p class="sc-done">완료 후 《Voyage》에서 <b>🐙 GitHub 사진함에서 가져오기</b> 한 번 → <b>300장 자동 분석 · 베스트 24장 매거진 완성!</b></p>
-    </div>
-  </div>
-
-  <!-- GitHub 사진함 (비공개 저장소 직결) -->
-  <div class="sheet-backdrop" id="githubSheet" hidden>
-    <div class="sheet github-sheet" role="dialog" aria-modal="true" aria-label="GitHub 사진함">
-      <button class="sheet-close" data-close="githubSheet" type="button" aria-label="닫기">×</button>
-      <p class="kicker">GITHUB PHOTO VAULT</p>
-      <h2 class="gh-title serif">GitHub 사진함</h2>
-      <p class="gh-lead">비공개 저장소 <code>cc1825/travel-photos</code>에 쌓인 여행 사진을 <b>이 기기에 저장한 토큰</b>으로 바로 읽어와 자동 분석·선별해요. 토큰은 이 브라우저(localStorage)에만 남고, 공개 저장소에는 절대 올라가지 않아요.</p>
-      <div class="gh-panel">
-        <div class="gh-grid">
-          <label class="field"><span>저장소 (owner/repo)</span><input id="ghRepo" type="text" value="cc1825/travel-photos" autocomplete="off" spellcheck="false"></label>
-          <label class="field"><span>브랜치</span><input id="ghBranch" type="text" value="main" autocomplete="off" spellcheck="false"></label>
-          <label class="field"><span>사진 경로</span><input id="ghPath" type="text" value="trips/" autocomplete="off" spellcheck="false"></label>
-        </div>
-        <label class="field"><span>GitHub 토큰 (이 기기에만 저장)</span><input id="ghTokenInput" type="password" autocomplete="off" spellcheck="false" placeholder="토큰을 붙여 넣기"></label>
-        <div class="gh-actions">
-          <button class="chip-btn primary" id="ghConnect" type="button">연결 확인</button>
-          <button class="chip-btn danger" id="ghClear" type="button">토큰 지우기</button>
-          <span class="gh-state" id="ghState" hidden></span>
-        </div>
-        <p class="gh-note" id="ghNote" role="status" aria-live="polite"></p>
-        <div class="gh-perm">
-          <span class="gh-perm-title">추천 권한 — Fine-grained personal access token</span>
-          <ol>
-            <li>Repository access → <b>Only select repositories</b> → <code>cc1825/travel-photos</code></li>
-            <li>Permissions → <b>Contents: Read and write</b> (딱 이것만)</li>
-          </ol>
-          <a id="ghTokenLink" href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">토큰 만들기 → github.com/settings/personal-access-tokens/new</a>
-          <button class="gh-linkbtn" id="ghShortcutLink" type="button">📱 단축어로 자동 모으는 법 보기</button>
-        </div>
-      </div>
-      <div class="gh-list-head"><span class="gh-list-title">여행 폴더</span><span class="gh-list-sub" id="ghListSub"></span></div>
-      <div class="gh-folders" id="ghFolders">
-        <div class="gh-empty">토큰을 넣고 <b>연결 확인</b>을 누르면 <code>trips/</code> 폴더 목록이 여기에 나타나요.</div>
-      </div>
-      <div class="gh-foot">
-        <button class="gh-backup" id="ghBackup" type="button">⬆ 현재 여행을 GitHub 사진함에 백업</button>
-      </div>
+      <p class="up-note">사진·ZIP 파일 모두 여기서만 처리돼요</p>
     </div>
   </div>
 
@@ -334,8 +219,7 @@ Accept: application/vnd.github+json</code>
 
   <div id="printRoot" aria-hidden="true"></div>
 
-  <input type="file" id="fileInput" accept="image/*" multiple hidden>
-  <input type="file" id="zipInput" accept=".zip,application/zip" hidden>
+  <input type="file" id="fileInput" accept="image/*,.zip,application/zip" multiple hidden>
   <input type="file" id="jsonInput" accept="application/json,.json" hidden>
 
   <script src="vendor/leaflet.js"></script>

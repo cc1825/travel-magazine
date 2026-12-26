@@ -1,5 +1,5 @@
-/* Voyage · 여행 매거진 — offline app-shell cache (v6: Google 포토 썸네일 Worker 경유 AI 편집장) */
-const CACHE = 'voyage-shell-v6';
+/* Voyage · 여행 매거진 — offline app-shell cache (v7: AI 편집장 캡션·제목 정규화 + 사진 추가 모달 정리) */
+const CACHE = 'voyage-shell-v7';
 const SHELL = [
   './',
   './index.html',
