@@ -1,5 +1,5 @@
-/* Voyage · 여행 매거진 — offline app-shell cache (v8: 목표 장수 재선별 · 중복 판별 강화 · 에디터스 노트 · 배치 캡션) */
-const CACHE = 'voyage-shell-v8';
+/* Voyage · 여행 매거진 — offline app-shell cache (v9: 선별 결과 시트 상단 필터 영역 제거 · 앱 아이콘 사진 교체) */
+const CACHE = 'voyage-shell-v9';
 const SHELL = [
   './',
   './index.html',

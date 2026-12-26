@@ -535,20 +535,6 @@ figure.photo.flash::after { content: ""; position: absolute; inset: 0; border: 2
   text-align: center; font-size: 12px; font-weight: 600; color: var(--ink); padding: 0 4px; font-family: var(--sans);
 }
 .cur-custom input:focus { outline: none; border-color: var(--terra); }
-.cur-filter {
-  flex: none; display: flex; flex-direction: column; gap: 6px; padding: 9px 11px;
-  border: 1px solid var(--line-soft); border-radius: 6px; background: rgba(255, 253, 249, .6); margin-bottom: 8px;
-}
-.cur-filter-row { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; min-width: 0; }
-.cur-filter-row .cur-label { width: 32px; }
-.cur-filter input[type="date"], .cur-filter input[type="text"], .cur-filter select {
-  height: 30px; border: 1px solid var(--line); border-radius: 4px; background: #fffdfa; font-size: 12px;
-  padding: 0 8px; color: var(--ink); font-family: var(--sans); min-width: 0;
-}
-.cur-filter input[type="date"] { width: 128px; }
-.cur-filter input[type="text"] { flex: 1; min-width: 120px; }
-.cur-filter select { max-width: 46%; }
-.cur-tilde { color: var(--muted); font-size: 12px; }
 .cur-ai {
   flex: none; border: 1px solid rgba(191, 91, 58, .26); background: linear-gradient(180deg, rgba(255, 250, 242, .92), rgba(250, 244, 236, .62));
   border-radius: 6px; padding: 10px 11px; margin-bottom: 8px;
@@ -599,7 +585,7 @@ figure.photo.flash::after { content: ""; position: absolute; inset: 0; border: 2
 .cur-badge.b-exp { background: rgba(66, 54, 42, .94); }
 .cur-badge.b-shot { background: rgba(115, 86, 140, .94); }
 .cur-badge.b-quota { background: rgba(196, 150, 62, .96); color: #2a2216; }
-.cur-badge.b-date, .cur-badge.b-place, .cur-badge.b-manual { background: rgba(125, 118, 106, .94); }
+.cur-badge.b-manual { background: rgba(125, 118, 106, .94); }
 .cur-badge.b-cover { background: var(--terra); }
 .cur-badge.b-ai { background: linear-gradient(100deg, #b0577c, #9c5a4a); }
 .cur-meta { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 5px 6px 4px 7px; }
@@ -775,9 +761,6 @@ figure.photo.flash::after { content: ""; position: absolute; inset: 0; border: 2
   .curation-sheet { padding: 20px 14px calc(10px + env(safe-area-inset-bottom)); max-height: 94dvh; }
   .cur-title { font-size: 28px; }
   .cur-grid { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 7px; }
-  .cur-filter input[type="date"] { width: 112px; flex: 1; }
-  .cur-filter select { max-width: 100%; flex: 1 1 42%; }
-  .cur-filter input[type="text"] { flex: 1 1 100%; }
   .cur-chip { height: 28px; padding: 0 10px; font-size: 11.5px; }
   .cur-custom input { height: 28px; width: 42px; font-size: 16px; } /* iOS Safari: 16px 미만 입력칸은 focus 시 화면이 확대된다 */
   .cur-body { padding-bottom: 6px; }

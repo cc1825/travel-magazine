@@ -315,6 +315,10 @@
     await refreshTrips();
     updateHeader();
     renderBook();
+    // v9: 선별 시트의 기간·지역·키워드 필터를 없앴다 — 예전에 저장된 필터와 그 결과(기간 밖·지역 밖)를 풀어 준다
+    if (trip.curation && trip.curation.filters) delete trip.curation.filters;
+    const hadLegacyFilterOut = photos.some(function (p) { return p.cur && (p.cur.reason === 'date' || p.cur.reason === 'place'); });
+    if (hadLegacyFilterOut) await applyCuration({});
   }
   function updateHeader() {
     if (!state.trip) return;
@@ -1113,7 +1117,7 @@
      ------------------------------------------------------------------------ */
   const CUR_DEFAULT_TARGET = 24;
   const CUR_BLUR = 1500;
-  const REASON_LABEL = { dup: '중복', blur: '흔들림', exp: '어두움/과노출', shot: '스크린샷 의심', quota: '정원 초과', date: '기간 밖', place: '지역 밖', manual: '내가 뺸' };
+  const REASON_LABEL = { dup: '중복', blur: '흔들림', exp: '어두움/과노출', shot: '스크린샷 의심', quota: '정원 초과', manual: '내가 뺸' };
   function nextFrame() {
     return new Promise(function (resolve) {
       if (window.requestAnimationFrame) window.requestAnimationFrame(function () { setTimeout(resolve, 0); });
@@ -1293,8 +1297,7 @@
      11-c. 1단계 무료 큐레이션 (중복 묶음 · 저품질 제외 · 목표 장수 균형 배분)
      ------------------------------------------------------------------------ */
   function curOf(trip) {
-    if (!trip.curation) trip.curation = { target: CUR_DEFAULT_TARGET, filters: { from: '', to: '', region: null, keyword: '' }, source: 'auto', updatedAt: 0 };
-    if (!trip.curation.filters) trip.curation.filters = { from: '', to: '', region: null, keyword: '' };
+    if (!trip.curation) trip.curation = { target: CUR_DEFAULT_TARGET, source: 'auto', updatedAt: 0 };
     return trip.curation;
   }
   /** 사용자가 직접 뺀/살린 잠금은 lockSource:'manual', AI 편집장이 건 잠금은 'ai'(구버전 데이터는 lockSource 없음).
@@ -1478,25 +1481,9 @@
     if (opts.source) cur.source = opts.source;
     const all = tripPhotos(trip);
     await ensureAnalysis(all);
-    const filt = cur.filters || {};
-    const keyword = (filt.keyword || '').trim().toLowerCase();
     const outReason = new Map();
     const groupOf = new Map();
-    const inScope = [];
-    all.forEach(function (p) {
-      let fr = '';
-      if (filt.from && p.date < filt.from) fr = 'date';
-      else if (filt.to && p.date > filt.to) fr = 'date';
-      else if (keyword) {
-        const hay = ((p.place || '') + ' ' + (p.name || '')).toLowerCase();
-        if (hay.indexOf(keyword) < 0) fr = 'place';
-      } else if (filt.region) {
-        const r = filt.region;
-        if (p.lat == null || p.lng == null || Math.abs(p.lat - r.lat) > r.r || Math.abs(p.lng - r.lng) > r.r) fr = 'place';
-      }
-      if (fr) outReason.set(p.id, fr); else inScope.push(p);
-    });
-    const dup = buildDupGroups(inScope);
+    const dup = buildDupGroups(all);
     const byId = new Map(all.map(function (p) { return [p.id, p]; }));
     const candidates = [];
     dup.groups.forEach(function (pids, gid) {
@@ -1511,7 +1498,7 @@
     });
     const inGroup = new Set();
     dup.groups.forEach(function (pids) { pids.forEach(function (id) { inGroup.add(id); }); });
-    inScope.forEach(function (p) { if (!inGroup.has(p.id)) candidates.push(p); });
+    all.forEach(function (p) { if (!inGroup.has(p.id)) candidates.push(p); });
     const alive = [];
     candidates.forEach(function (p) {
       const f = qualityFlags(p);
@@ -1529,7 +1516,6 @@
     alive.forEach(function (p) { if (!pickedSet.has(p.id)) outReason.set(p.id, 'quota'); });
     all.forEach(function (p) {
       const fr = outReason.get(p.id);
-      if (fr === 'date' || fr === 'place') return;
       if (p.lock === 'keep') outReason.delete(p.id);
       else if (p.lock === 'out') {
         // v8: AI가 뺸 컷(lockSource 'ai')은 이미 다른 이유(중복·흔들림·노출 등)로 빠진 사진의 이유를 덮어쓰지 않는다
@@ -1703,33 +1689,6 @@
   /* ------------------------------------------------------------------------
      11-e. 2단계 Gemini AI 편집장
      ------------------------------------------------------------------------ */
-  function regionClusters(photos) {
-    const map = new Map();
-    photos.forEach(function (p) {
-      if (p.lat == null || p.lng == null) return;
-      const key = (Math.round(p.lat * 2) / 2).toFixed(1) + ',' + (Math.round(p.lng * 2) / 2).toFixed(1);
-      if (!map.has(key)) map.set(key, []);
-      map.get(key).push(p);
-    });
-    const list = [];
-    map.forEach(function (members, key) {
-      let lat = 0, lng = 0, minLat = 90, maxLat = -90, minLng = 180, maxLng = -180, label = '';
-      members.forEach(function (p) {
-        lat += p.lat; lng += p.lng;
-        minLat = Math.min(minLat, p.lat); maxLat = Math.max(maxLat, p.lat);
-        minLng = Math.min(minLng, p.lng); maxLng = Math.max(maxLng, p.lng);
-        if (!label && p.place) label = String(p.place).split('·')[0].trim();
-      });
-      lat /= members.length; lng /= members.length;
-      const r = Math.max(0.18, Math.max(maxLat - lat, lat - minLat, maxLng - lng, lng - minLng) + 0.1);
-      list.push({
-        key: key, lat: lat, lng: lng, r: Math.round(r * 1000) / 1000, n: members.length,
-        label: label || (Math.abs(lat).toFixed(2) + '°' + (lat >= 0 ? 'N' : 'S') + ' ' + Math.abs(lng).toFixed(2) + '°' + (lng >= 0 ? 'E' : 'W'))
-      });
-    });
-    list.sort(function (a, b) { return b.n - a.n; });
-    return list;
-  }
   /* ---- ✨ AI 편집장 v8: 목표 장수 정확히 · 배치 처리 · 중복 컷 방지 · 에디터스 노트 ----
    * · 목표(cur.target)가 45장을 넘거나 전체(0)여도 동작하도록, 후보를 AI_BATCH_MAX(45장) 단위 배치로 나눠
    *   편집장에게 묻고 배치마다 받은 best·captions·dayTitles·dayNotes 를 합쳐 최종 결과를 만든다.
@@ -3096,7 +3055,6 @@
      ------------------------------------------------------------------------ */
   const curSheetEls = {
     summary: $('#curSummary'), keepN: $('#curKeepN'), outN: $('#curOutN'), body: $('#curBody'),
-    from: $('#curFrom'), to: $('#curTo'), region: $('#curRegion'), keyword: $('#curKeyword'),
     custom: $('#curTargetCustom'), note: $('#aiNote'), hint: $('#aiHint'), state: $('#aiState'),
     keyOpen: $('#aiKeyOpen'), keyPanel: $('#aiKeyPanel'), keyInput: $('#aiKeyInput'), model: $('#aiModelInput'),
     run: $('#aiRun'), fillCaps: $('#curFillCaps')
@@ -3214,22 +3172,13 @@
     if (document.activeElement !== curSheetEls.custom) {
       curSheetEls.custom.value = presets.indexOf(cur.target | 0) >= 0 ? '' : String(cur.target || '');
     }
-    if (document.activeElement !== curSheetEls.from) curSheetEls.from.value = (cur.filters && cur.filters.from) || '';
-    if (document.activeElement !== curSheetEls.to) curSheetEls.to.value = (cur.filters && cur.filters.to) || '';
-    if (document.activeElement !== curSheetEls.keyword) curSheetEls.keyword.value = (cur.filters && cur.filters.keyword) || '';
-    const clusters = regionClusters(photos);
-    const selKey = (cur.filters && cur.filters.region && cur.filters.region.key) || '';
-    curSheetEls.region.innerHTML = '<option value="">전체 지역</option>' + clusters.map(function (c) {
-      return '<option value="' + esc(c.key) + '"' + (c.key === selKey ? ' selected' : '') + '>' + esc(c.label) + ' · ' + c.n + '장</option>';
-    }).join('');
-    curSheetEls.region.disabled = !clusters.length;
     const gpNote = $('#curGpNote');
     if (gpNote) {
       const gpCount3 = photos.filter(function (p) { return p.gp; }).length;
       const anyGps = photos.some(function (p) { return p.lat != null && p.lng != null; });
       const showNote = gpCount3 > 0 && !anyGps;
       gpNote.hidden = !showNote;
-      if (showNote) gpNote.innerHTML = '📍 구글 포토에서 불러온 사진에는 <b>촬영 위치(GPS)</b>가 함께 오지 않아요 — <b>지역</b> 필터는 위치가 있는 사진에만 쓰여요. 사진을 눌러 <b>장소</b>를 적으면 캡션·목차에 그대로 들어가고, 사진 편집 시트의 <b>지도 핀</b>(위도, 경도)에 좌표를 넣으면 동선 지도에 핀으로 찍혀요.';
+      if (showNote) gpNote.innerHTML = '📍 구글 포토에서 불러온 사진에는 <b>촬영 위치(GPS)</b>가 함께 오지 않아요 — 사진을 눌러 <b>장소</b>를 적으면 캡션·목차에 그대로 들어가고, 사진 편집 시트의 <b>지도 핀</b>(위도, 경도)에 좌표를 넣으면 동선 지도에 핀으로 찍혀요.';
     }
     // AI area
     const cfg = geminiConfig();
@@ -3329,28 +3278,12 @@
     });
     curationSheet.addEventListener('change', function (e) {
       const t = e.target;
-      const cur = curOf(state.trip);
       if (t === curSheetEls.custom) {
         const n = Math.max(1, Math.min(999, parseInt(t.value, 10) || 0));
         if (n) applyCuration({ target: n }).then(afterTargetCuration);
-        return;
       }
-      if (t === curSheetEls.from) { cur.filters.from = t.value || ''; applyCuration({}); return; }
-      if (t === curSheetEls.to) { cur.filters.to = t.value || ''; applyCuration({}); return; }
-      if (t === curSheetEls.region) {
-        const key = t.value || '';
-        cur.filters.region = null;
-        if (key) {
-          const c = regionClusters(tripPhotos(state.trip)).find(function (x) { return x.key === key; });
-          if (c) cur.filters.region = { key: c.key, lat: c.lat, lng: c.lng, r: c.r, label: c.label };
-        }
-        applyCuration({});
-        return;
-      }
-      if (t === curSheetEls.keyword) { cur.filters.keyword = String(t.value || '').trim(); applyCuration({}); }
     });
     curationSheet.addEventListener('keydown', function (e) {
-      if (e.key === 'Enter' && e.target === curSheetEls.keyword) { e.preventDefault(); e.target.blur(); }
       if (e.key === 'Enter' && e.target === curSheetEls.custom) { e.preventDefault(); e.target.blur(); }
     });
     // AI key panel
