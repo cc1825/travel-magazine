@@ -268,6 +268,43 @@
     out.forEach(function (id) { const k = id.toLowerCase(); if (!seen.has(k)) { seen.add(k); uniq.push(id); } });
     return uniq;
   }
+  /** duplicates 를 {id, of} 쌍 목록으로 — "[{id, of}]" · ["id"] · {id: id} · 콤마 문자열 모두 호환.
+      of(대표 사진 id)가 없거나 자기 자신이면 null */
+  function dupPairs(raw) {
+    const out = [];
+    function push(v) {
+      if (v == null) return;
+      if (typeof v === 'string') {
+        idList(v).forEach(function (id) { out.push({ id: id, of: null }); });
+        return;
+      }
+      if (Array.isArray(v)) { v.forEach(push); return; }
+      if (typeof v === 'object') {
+        const hasId = v.id != null || v.photoId != null || v.photo_id != null || v.photo != null;
+        if (hasId) {
+          const id = idRaw(v);
+          let ofRaw = v.of != null ? v.of : (v.keep != null ? v.keep : (v.keepId != null ? v.keepId : (v.keep_id != null ? v.keep_id :
+            (v.rep != null ? v.rep : (v.representative != null ? v.representative : (v.ofId != null ? v.ofId : (v.of_id != null ? v.of_id :
+            (v.best != null ? v.best : (v.original != null ? v.original : v.keepPhoto)))))))));
+          let of = ofRaw != null ? idRaw(ofRaw) : null;
+          if (of && of.toLowerCase() === String(id).toLowerCase()) of = null;
+          out.push({ id: id, of: of || null });
+          return;
+        }
+        Object.keys(v).forEach(function (k) { if (v[k]) push(k); });
+      }
+    }
+    push(raw);
+    const seen = new Map();
+    const uniq = [];
+    out.forEach(function (it) {
+      if (!it.id) return;
+      const k = it.id.toLowerCase();
+      if (seen.has(k)) { const prev = seen.get(k); if (!prev.of && it.of) prev.of = it.of; return; }
+      seen.set(k, it); uniq.push(it);
+    });
+    return uniq;
+  }
   /** 날짜(점·슬래시·한글·8자리) 또는 DAY n / n 순번을 키로 하는 객체 → { 'YYYY-MM-DD': transform(value) }
       transform 이 null 을 돌려주면 버린다. dates 에 없는 날짜는 버린다 */
   function dateKeyed(raw, dates, transform) {
@@ -335,10 +372,10 @@
     return [
       'You are the photo editor of a warm editorial travel magazine (Kinfolk / Cereal mood).',
       'This is batch ' + (index + 1) + ' of ' + count + ' — you will get ' + n + ' travel photos taken in time order from one trip.',
-      'Before each image there is one JSON text line with its exact id:',
+      'Before each image there is one JSON text line with its exact id, and after each image a short line "END <id>" closes that photo. Every metadata line belongs to exactly the one image right after it:',
       '{"id":"p-xxxxxxx","takenAt":"...","gps":"lat,lng","place":"...","hintPlace":"..."}',
       'Your job for THIS batch:',
-      '1) "duplicates": find duplicate / burst shots — two or more frames of the same moment, same pose or near-identical composition taken seconds apart. Keep the single best frame and list ONLY the other ids in "duplicates".',
+      '1) "duplicates": find duplicate / burst shots — two or more frames of the same moment, same pose or near-identical composition taken seconds apart. Keep the single best frame: for each other frame list an object {"id":"<other id>","of":"<id of the best kept frame>"} in "duplicates". "of" is the plain id of the frame it should be replaced by (from this batch, never the duplicate itself and never in "duplicates").',
       '   Duplicates are ONLY frames from the same burst sequence (a few seconds apart). Different scenes, different times of day or different places are NOT duplicates. Usually only a few photos in a batch are duplicates — never list more than half of this batch in "duplicates"; if unsure, keep the photo.',
       '   Excluding duplicate / consecutive-shooting frames is the ONLY kind of exclusion. Every photo that is not a duplicate or burst shot stays in the magazine. If there are no duplicates, return an empty array [].',
       '2) "captions": one short warm Korean caption (no emoji, <= 45 characters) for EVERY photo in this batch that is NOT in "duplicates". Every kept id must have a caption.',
@@ -348,12 +385,13 @@
       PLACE_REFINE_RULE,
       PLACE_FORMAT_RULE,
       '5) "highlights": for EVERY date (YYYY-MM-DD) in this batch, pick 1 to 2 photo ids (from this batch, not in "duplicates") that deserve a SINGLE full-page feature photo — the most striking, best-composed frame of that day (beautiful light, strong subject, uncluttered). A highlight is printed alone at full page size, so never pick a blurry, crowded or near-duplicate frame. If a day has only one great frame, list just that one id.',
+      '   Photos must always stay in their original chronological order — highlights and groups never reorder the photo sequence.',
       '6) "groups": optional — for any date, group 2 to 4 non-duplicate ids from this batch that belong together and would look lovely on one page together (same spot, same moment, or a natural 2/3/4-photo mini story). Add 1 to 3 groups per date when they genuinely fit; otherwise return []. A photo may appear in at most one group per date, and a group must be one of 2, 3 or 4 photos.',
       '7) Whole-trip "title" (2-4 words, English or Korean, evocative, no quotes), "subtitle" (one short evocative Korean line), "cover" — one plain id from this batch’s non-duplicate photos (a wide landscape with calm space for a title), "coverPlace" — a short Korean line naming the city / region(s) of the trip for the cover PLACE line (for example "상하이 · 항저우", <= 30 characters, no country name, no emoji), and "intro" — 2-3 warm Korean sentences introducing the whole trip for the table of contents (<= 220 characters, no emoji, no quotes).',
       'Return ONLY a JSON object in exactly this shape:',
-      '{"title":"...","subtitle":"...","cover":"p-xxxxxxx","coverPlace":"...","intro":"...","duplicates":["p-xxxxxxx"],"dayTitles":{"YYYY-MM-DD":"..."},"dayNotes":{"YYYY-MM-DD":"..."},"places":{"p-xxxxxxx":"English · 中文"},"captions":{"p-xxxxxxx":"..."},"highlights":{"YYYY-MM-DD":["p-xxxxxxx"]},"groups":{"YYYY-MM-DD":[["p-xxxxxxx","p-xxxxxxx"]]}}',
+      '{"title":"...","subtitle":"...","cover":"p-xxxxxxx","coverPlace":"...","intro":"...","duplicates":[{"id":"p-xxxxxxx","of":"p-xxxxxxx"}],"dayTitles":{"YYYY-MM-DD":"..."},"dayNotes":{"YYYY-MM-DD":"..."},"places":{"p-xxxxxxx":"English · 中文"},"captions":{"p-xxxxxxx":"..."},"highlights":{"YYYY-MM-DD":["p-xxxxxxx"]},"groups":{"YYYY-MM-DD":[["p-xxxxxxx","p-xxxxxxx"]]}}',
       'Rules:',
-      '- "duplicates" is an array of plain id strings from this batch only (never the cover). Use [] when there are none.',
+      '- "duplicates" is an array of {"id","of"} objects from this batch only: "id" is the duplicate to hide and "of" is the id of the best frame that stays (plain ids from this batch, never the cover, "of" must not itself be in "duplicates"). Use [] when there are none.',
       '- "captions" MUST be an object with one entry for EVERY non-duplicate id in this batch. Each key is the exact plain id (for example "p-abc123") with NO "ID:" prefix or quotes; each value is one short warm Korean sentence (no emoji, <= 45 characters).',
       '- "places" — give a specific spot name for GPS photos; a photo with "hintPlace" can and should be refined when the photo + coordinates show a more specific landmark (never broader than the hint).',
       '- "highlights" MUST have one entry for EVERY date in this batch: an array of 1-2 plain ids of that date (never an id from "duplicates"). "groups" is optional: date → array of 2-4 plain id arrays (may be empty).',
@@ -431,11 +469,19 @@
     return JSON.stringify(meta);
   }
   function batchParts(list, index, count, imgParts, promptText) {
-    const parts = [{ text: promptText || batchPrompt(index, count, list.length) }];
+    // 이미지가 없는 사진은 메타데이터도 보내지 않는다 — 짝이 어긋나면 뒤따르는 캡션이 한 칸씩 밀린다.
+    // 보낸 사진마다 [메타데이터, 이미지, "END <id>" 경계] 세 조각을 고정해 40장 배치에서도 ID 와 이미지가 섞이지 않게 한다.
+    const sent = [];
     list.forEach(function (p) {
-      parts.push({ text: metaLine(p) });
-      const ip = imgParts.get(p.id);
-      if (ip) parts.push(ip);
+      const ip = imgParts && imgParts.get ? imgParts.get(p.id) : null;
+      if (!ip) return;
+      sent.push({ p: p, ip: ip });
+    });
+    const parts = [{ text: promptText || batchPrompt(index, count, sent.length) }];
+    sent.forEach(function (it) {
+      parts.push({ text: metaLine(it.p) });
+      parts.push(it.ip);
+      parts.push({ text: 'END ' + it.p.id });
     });
     return parts;
   }
@@ -497,22 +543,27 @@
     if (!Array.isArray(acc.duplicates)) acc.duplicates = [];
     if (!acc.highlights || typeof acc.highlights !== 'object') acc.highlights = {};
     if (!acc.groups || typeof acc.groups !== 'object') acc.groups = {};
+    if (!acc.dupOf || typeof acc.dupOf !== 'object' || Array.isArray(acc.dupOf)) acc.dupOf = {};
     const byKey = new Map(list.map(function (p) { return [idKey(p.id), p]; }));
-    // 1) 중복 — 과잉 응답 안전장치 유지 · 직접 살리기(manual==='keep')한 사진은 중복으로 불러도 지우지 않는다
+    // 1) 중복 — {"id","of"} 의 of 도 함께 저장한다 (문자열 배열 응답도 호환). 과잉 응답 안전장치 유지 · 직접 살리기(manual==='keep')한 사진은 지우지 않는다
     {
+      const rawPairs = [];
       const rawDups = [];
-      idList(res.duplicates != null ? res.duplicates : res.duplicate).forEach(function (raw) {
-        const k = idKey(raw);
-        if (byKey.has(k) && rawDups.indexOf(k) < 0) rawDups.push(k);
+      dupPairs(res.duplicates != null ? res.duplicates : res.duplicate).forEach(function (it) {
+        const k = idKey(it.id);
+        if (!byKey.has(k) || rawDups.indexOf(k) >= 0) return;
+        rawDups.push(k);
+        rawPairs.push({ k: k, ofKey: it.of ? idKey(it.of) : null });
       });
       if (absurdDupCount(rawDups.length, list.length)) {
         acc.dupGuarded = (acc.dupGuarded || 0) + 1;
         acc.dupGuardedIds = (acc.dupGuardedIds || 0) + rawDups.length;
       } else {
-        rawDups.forEach(function (k) {
-          const p = byKey.get(k);
+        rawPairs.forEach(function (it) {
+          const p = byKey.get(it.k);
           if (p && p.manual === 'keep') return;   // 직접 살리기한 사진은 AI가 중복으로 불러도 지우지 않는다
-          if (acc.duplicates.indexOf(k) < 0) acc.duplicates.push(k);
+          if (acc.duplicates.indexOf(it.k) < 0) acc.duplicates.push(it.k);
+          if (it.ofKey && it.ofKey !== it.k) acc.dupOf[it.k] = it.ofKey;
         });
       }
     }
@@ -544,8 +595,9 @@
     }
     // 표지는 절대 중복으로 빼지 않는다
     if (acc.cover) {
-      const ci = acc.duplicates.indexOf(idKey(acc.cover));
-      if (ci >= 0) acc.duplicates.splice(ci, 1);
+      const ck = idKey(acc.cover);
+      const ci = acc.duplicates.indexOf(ck);
+      if (ci >= 0) { acc.duplicates.splice(ci, 1); if (acc.dupOf) delete acc.dupOf[ck]; }
     }
     // 표지 장소(city) · 목차 소개글(intro) — 맨 앞에 온 값을 쓴다
     if (!acc.coverPlace && copy.coverPlace) acc.coverPlace = copy.coverPlace;
@@ -591,20 +643,23 @@
     if (missingCaps.length) {
       note(label + ' · 빠진 캡션 ' + missingCaps.length + '장만 다시 요청…', false);
       await u.nextFrame();
-      const parts = [{ text: captionPrompt(missingCaps.map(function (p) { return p.id; })) }];
-      missingCaps.forEach(function (p) {
-        parts.push({ text: metaLine(p) });
-        const ip = imgParts.get(p.id);
-        if (ip) parts.push(ip);
-      });
-      const opts = { timeout: 120000 };
-      try {
-        const aux = await json(parts, opts);
-        if (opts.usedModel) acc.usedModel = opts.usedModel;
-        captionMap(aux && aux.captions != null ? aux.captions : aux).forEach(function (v, k) {
-          if (!acc.captions[k]) acc.captions[k] = v;
+      const sendCaps = missingCaps.filter(function (p) { return !!imgParts.get(p.id); });
+      if (sendCaps.length) {
+        const parts = [{ text: captionPrompt(sendCaps.map(function (p) { return p.id; })) }];
+        sendCaps.forEach(function (p) {
+          parts.push({ text: metaLine(p) });
+          parts.push(imgParts.get(p.id));
+          parts.push({ text: 'END ' + p.id });
         });
-      } catch (e) { acc.auxErrors = (acc.auxErrors || 0) + 1; }
+        const opts = { timeout: 120000 };
+        try {
+          const aux = await json(parts, opts);
+          if (opts.usedModel) acc.usedModel = opts.usedModel;
+          captionMap(aux && aux.captions != null ? aux.captions : aux).forEach(function (v, k) {
+            if (!acc.captions[k]) acc.captions[k] = v;
+          });
+        } catch (e) { acc.auxErrors = (acc.auxErrors || 0) + 1; }
+      }
     }
     const dates = uniqueDates(list);
     const missingTitleDays = dates.filter(function (d) { return !acc.dayTitles[d]; });
@@ -787,6 +842,26 @@
       else p.removed = dupSet.has(idKey(p.id)) ? 'ai' : null;
       V.markDirtyPhoto(p);
     });
+    // 중복 연결(dupOf) — 제외된 중복이 어느 채택 사진의 컷인지 저장한다 (예전 응답·체크포인트에 없으면 null → 비교 시트가 가까운 사진으로 찾는다)
+    {
+      const photoByKey = new Map(photos.map(function (p) { return [idKey(p.id), p]; }));
+      const accDupOf = (acc.dupOf && typeof acc.dupOf === 'object' && !Array.isArray(acc.dupOf)) ? acc.dupOf : {};
+      photos.forEach(function (p) {
+        let linked = null;
+        if (p.removed === 'ai') {
+          let ofKey = accDupOf[idKey(p.id)];
+          let hops = 0;
+          while (ofKey && hops < 4) {
+            const cand = photoByKey.get(idKey(ofKey));
+            if (!cand || cand.id === p.id) break;
+            if (!cand.removed) { linked = cand.id; break; }
+            ofKey = accDupOf[idKey(cand.id)];
+            hops += 1;
+          }
+        }
+        p.dupOf = linked;
+      });
+    }
     let captionsN = 0, captionsFilled = 0;
     let missingCaps = 0;
     photos.forEach(function (p) {
@@ -922,7 +997,7 @@
     return photos;
   }
   function newAcc() {
-    return { title: '', subtitle: '', cover: '', coverPlace: '', intro: '', usedModel: '', dayTitles: {}, dayNotes: {}, duplicates: [], places: {}, captions: {}, highlights: {}, groups: {}, auxErrors: 0, dupGuarded: 0, dupGuardedIds: 0 };
+    return { title: '', subtitle: '', cover: '', coverPlace: '', intro: '', usedModel: '', dayTitles: {}, dayNotes: {}, duplicates: [], dupOf: {}, places: {}, captions: {}, highlights: {}, groups: {}, auxErrors: 0, dupGuarded: 0, dupGuardedIds: 0 };
   }
 
   async function executeJob(trip, job) {
@@ -959,7 +1034,8 @@
       if (V.aiUI) V.aiUI.button('✨ AI 정리 중 (' + label + ')…', true);
       await u.nextFrame();
       const opts = { timeout: 120000 };
-      const res = await json(batchParts(list, bi, batches.length, imgParts, batchPrompt(bi, batches.length, list.length)), opts);
+      // 배치 프롬프트의 사진 장수(n)는 실제로 이미지가 붙은 사진 수 기준 — batchParts 가 그 수로 프롬프트를 만든다
+      const res = await json(batchParts(list, bi, batches.length, imgParts), opts);
       if (!res || typeof res !== 'object') throw { code: 'invalid_json' };
       if (opts.usedModel) acc.usedModel = opts.usedModel;
 
@@ -1038,6 +1114,7 @@
       if (!job.acc.dayTitles) job.acc.dayTitles = {};
       if (!job.acc.dayNotes) job.acc.dayNotes = {};
       if (!Array.isArray(job.acc.duplicates)) job.acc.duplicates = [];
+      if (!job.acc.dupOf || typeof job.acc.dupOf !== 'object' || Array.isArray(job.acc.dupOf)) job.acc.dupOf = {};
       if (!job.acc.places || typeof job.acc.places !== 'object') job.acc.places = {};
       if (!job.acc.highlights || typeof job.acc.highlights !== 'object') job.acc.highlights = {};
       if (!job.acc.groups || typeof job.acc.groups !== 'object') job.acc.groups = {};
@@ -1142,7 +1219,7 @@
     BATCH_SIZE: BATCH_SIZE, batchGapMs: null,
     config: config, ready: ready, saveConfig: saveConfig, clearConfig: clearConfig, keyProblem: keyProblem,
     normModel: normModel, modelChain: modelChain, errorText: errorText, json: json,
-    idRaw: idRaw, idKey: idKey, cleanText: cleanText, captionMap: captionMap, idList: idList, dayMap: dayMap,
+    idRaw: idRaw, idKey: idKey, cleanText: cleanText, captionMap: captionMap, idList: idList, dupPairs: dupPairs, dayMap: dayMap,
     dateKeyed: dateKeyed, highlightsMap: highlightsMap, groupsMap: groupsMap,
     cleanPlace: cleanPlace, placeMap: placeMap, isKeptByAi: isKeptByAi, absurdDupCount: absurdDupCount,
     tripCopyFrom: tripCopyFrom, normKey: normKey,
@@ -1150,7 +1227,7 @@
     needsTitle: needsTitle, needsSubtitle: needsSubtitle, needsCover: needsCover,
     needsIntro: needsIntro, needsCoverPlace: needsCoverPlace, dayNeedsNote: dayNeedsNote, dayNeedsTitle: dayNeedsTitle,
     organizeTargets: organizeTargets,
-    batchPrompt: batchPrompt, tripCopyPrompt: tripCopyPrompt,
+    batchPrompt: batchPrompt, batchParts: batchParts, tripCopyPrompt: tripCopyPrompt,
     captionPrompt: captionPrompt, notesPrompt: notesPrompt, metaLine: metaLine,
     allPhotosByTime: allPhotosByTime, startOrResume: startOrResume, isBusy: isBusy, jobState: jobState,
     migrateLegacyJob: migrateLegacyJob

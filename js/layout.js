@@ -1,14 +1,16 @@
 /* ==========================================================================
-   Voyage · 매거진 레이아웃 엔진 (v19) — 순수 계산 모듈 (DOM·저장 없음)
-   하루의 사진(오프너 대표 1장 제외)을 빈 칸 없이 매거진 리듬으로 나눈다.
+   Voyage · 매거진 레이아웃 엔진 (v20) — 순수 계산 모듈 (DOM·저장 없음)
+   100% 시간순: 어느 페이지도 사진 순서를 바꾸지 않는다. 모든 페이지는 시간순 배열의 연속 구간이다.
 
-   · 1장 풀샷(solo) · 2장(가로 2단 / 세로 2장 polaroid) · 3장(비대칭 3-cut: 좌측 세로 큰 칸 · 우측 세로 큰 칸 ·
-     위쪽 가로 큰 칸) · 4장(2×2 매거진 그리드)만 쓴다 → 어느 페이지에도 빈 사분면이 생기지 않는다.
+   · 1장 풀샷(solo) · 2장(가로 2단 / 세로 2장 polaroid / 가로 2장 위·아래 stack) ·
+     3장 비대칭 3-cut(좌측 세로 큰 칸 · 우측 세로 큰 칸 · 위쪽 가로 큰 칸 · 아래쪽 가로 큰 칸) ·
+     4장(2×2 그리드 / 위 와이드 1장 + 아래 3칸 feat) → 어느 페이지에도 빈 사분면이 생기지 않는다.
    · 장수 맞춤: 남은 장수를 정확히 1·2·3·4장 페이지로만 나눈다.
    · 연속 반복 0: 직전 페이지와 같은 장수는 절대 이어 붙이지 않는다 (날이 바뀔 때도 이어진다).
-   · AI 추천 활용: day.layoutPlan.highlights(단독 1장 풀샷으로 강조할 id 0~2개) ·
-     day.layoutPlan.groups(같이 놓으면 예쁜 2·3·4장 묶음). 없는 사진·빼기된 사진은 조용히 무시한다.
-   · 비율 존중: 세로 사진은 세로 메인/폴라로이드/contain 풀샷 칸, 가로 사진은 와이드 메인 칸에 우선 배치.
+   · AI 추천 활용: day.layoutPlan.highlights(단독 1장 풀샷으로 강조할 id 0~2개)만 쓴다.
+     자리(장수 맞춤)가 안 되면 순서를 바꾸지 않고 그 사진이 들어간 칸에 highlight 강조를 붙인다.
+     groups(같이 놓으면 예쁜 묶음)는 저장돼 있어도 시간순을 깨지 않도록 페이지를 끌어모으지 않는다.
+   · 비율 존중: 각 칸의 가로/세로 비율은 그 페이지의 순서 그대로의 사진 비율만 보고 고른다.
    ========================================================================== */
 (function (V) {
   'use strict';
@@ -56,84 +58,77 @@
   }
 
   function isPortrait(p) { return !!(p && p.w && p.h && p.h > p.w * 1.05); }
+  function isLandscape(p) { return !!(p && p.w && p.h && p.w > p.h * 1.05); }
 
-  /** 한 페이지의 레이아웃 모양을 정한다 — ids 순서도 슬롯에 맞게 정리한다 (3장은 큰 메인 칸 사진이 첫 번째) */
-  function makePage(ids, info, photos, flagSet, flip) {
+  /**
+   * 한 페이지의 레이아웃 모양을 정한다 — ids 순서는 절대 바꾸지 않는다 (100% 시간순).
+   * 모양은 그 순서 그대로의 비율 ps[0], ps[1], ps[2], ps[3] 만 보고 고른다.
+   * @param memo { last4 } 같은 날 직전 4장 페이지의 클래스 (4 → 4 feat → 4 교차용)
+   */
+  function makePage(ids, info, photos, flagSet, memo) {
     const ps = ids.map(function (id) { return photos.get(id); });
     const n = ids.length;
-    const isFlag = function (id) { return !!(flagSet && flagSet[id]); };
+    const hiIds = ids.filter(function (id) { return !!(flagSet && flagSet[id]); });
+    const hasHi = hiIds.length > 0;
+    const base = { ids: ids.slice(), size: n, hiIds: hiIds };
     if (n === 1) {
       const portrait = isPortrait(ps[0]);
-      return {
-        ids: ids.slice(), size: 1, key: '1', cls: 'layout-1 solo' + (portrait ? ' fit-contain' : ''), printCls: 'p1' + (portrait ? ' contain' : ''),
-        solo: true, highlight: !!(info && info.highlight), contain: portrait
-      };
+      const highlight = !!(info && info.highlight) || hasHi;
+      return Object.assign(base, {
+        key: '1', cls: 'layout-1 solo' + (portrait ? ' fit-contain' : ''), printCls: 'p1' + (portrait ? ' contain' : ''),
+        solo: true, highlight: highlight, contain: portrait
+      });
     }
     if (n === 2) {
-      let order = ids.slice();
-      const hi = order.findIndex(isFlag);
-      if (hi > 0) order = [order[hi]].concat(order.filter(function (_, i) { return i !== hi; }));
-      const bothPortrait = order.every(function (id) { const p = photos.get(id); return isPortrait(p); });
-      return bothPortrait
-        ? { ids: order, size: 2, key: '2p', cls: 'layout-2 polaroid', printCls: 'p2 pol', polaroid: true }
-        : { ids: order, size: 2, key: '2', cls: 'layout-2', printCls: 'p2' };
+      if (isPortrait(ps[0]) && isPortrait(ps[1])) {
+        return Object.assign(base, { key: '2p', cls: 'layout-2 polaroid', printCls: 'p2 pol', polaroid: true, highlight: hasHi });
+      }
+      if (isLandscape(ps[0]) && isLandscape(ps[1])) {
+        return Object.assign(base, { key: '2s', cls: 'layout-2 stack', printCls: 'p2 stack', stack: true, highlight: hasHi });
+      }
+      return Object.assign(base, { key: '2', cls: 'layout-2', printCls: 'p2', highlight: hasHi });
     }
     if (n === 3) {
-      // 메인 칸: AI 하이라이트 > 세로 사진 > 첫 사진
-      let mainIx = -1;
-      for (let i = 0; i < ids.length && mainIx < 0; i += 1) if (isFlag(ids[i])) mainIx = i;
-      if (mainIx < 0) mainIx = ps.findIndex(function (p) { return isPortrait(p); });
-      if (mainIx < 0) mainIx = 0;
-      const main = ids[mainIx];
-      const order = [main].concat(ids.filter(function (_, i) { return i !== mainIx; }));
-      if (isPortrait(ps[mainIx])) {
-        // 세로 메인 → 좌측 큰 칸(layout-3) / 우측 큰 칸(layout-3 rev)을 페이지마다 번갈아
-        const rev = !!flip.tall;
-        flip.tall = !flip.tall;
-        return rev
-          ? { ids: order, size: 3, key: '3r', cls: 'layout-3 rev', printCls: 'p3 rev', mainId: main, highlight: isFlag(main) }
-          : { ids: order, size: 3, key: '3', cls: 'layout-3', printCls: 'p3', mainId: main, highlight: isFlag(main) };
+      // ids = [p0, p1, p2] 순서 그대로 — 비율에 따라 큰 칸의 자리만 고른다
+      if (isPortrait(ps[0])) {
+        return Object.assign(base, { key: '3', cls: 'layout-3', printCls: 'p3', mainId: ids[0], highlight: hasHi });
       }
-      // 가로 메인 → 위쪽 가로 큰 칸 + 아래 2칸
-      return { ids: order, size: 3, key: '3w', cls: 'layout-3 alt', printCls: 'p3 alt', mainId: main, highlight: isFlag(main) };
+      if (isPortrait(ps[2])) {
+        return Object.assign(base, { key: '3r', cls: 'layout-3 rev', printCls: 'p3 rev', mainId: ids[2], highlight: hasHi });
+      }
+      if (isLandscape(ps[0])) {
+        return Object.assign(base, { key: '3w', cls: 'layout-3 alt', printCls: 'p3 alt', mainId: ids[0], highlight: hasHi });
+      }
+      if (isLandscape(ps[2])) {
+        return Object.assign(base, { key: '3b', cls: 'layout-3 btm', printCls: 'p3 btm', mainId: ids[2], highlight: hasHi });
+      }
+      return Object.assign(base, { key: '3', cls: 'layout-3', printCls: 'p3', mainId: ids[0], highlight: hasHi });
     }
-    return { ids: ids.slice(), size: 4, key: '4', cls: 'layout-4', printCls: 'p4' };
-  }
-
-  /** 정해진 장수 순서대로 사진을 채우되, AI groups 중 장수가 같고 아직 안 쓴 묶음이 있으면 그 묶음으로 한 페이지를 만든다 */
-  function assignGroups(seg, sizes, groups) {
-    const used = {};
-    let remain = seg.slice();
-    const out = [];
-    sizes.forEach(function (k) {
-      let ids = null;
-      for (let gi = 0; gi < groups.length; gi += 1) {
-        const g = groups[gi];
-        if (used[gi] || g.length !== k) continue;
-        const ok = g.every(function (m) { return remain.indexOf(m) >= 0; });
-        if (!ok) continue;
-        ids = g.slice(); used[gi] = true; break;
-      }
-      if (!ids) ids = remain.slice(0, k);
-      remain = remain.filter(function (x) { return ids.indexOf(x) < 0; });
-      out.push(ids);
+    // n === 4 — 기본 2×2, 첫 사진이 가로이고 (직전 4장 페이지가 layout-4 였거나 하이라이트 포함) 이면 와이드 feat
+    const prev4 = memo && memo.last4 ? memo.last4 : null;
+    const feat = isLandscape(ps[0]) && (prev4 === 'layout-4' || hasHi);
+    const cls = feat ? 'layout-4 feat' : 'layout-4';
+    if (memo) memo.last4 = cls;
+    return Object.assign(base, {
+      key: feat ? '4f' : '4', cls: cls, printCls: feat ? 'p4 feat' : 'p4', highlight: hasHi, feat: feat
     });
-    return out;
   }
 
-  /** 하이라이트(단독 풀샷)를 경계로 세그먼트를 나눠 페이지를 만든다 — 불가능하면 null */
-  function buildAttempt(rest, soloSet, flagSet, groups, prevSize, photos) {
+  /** 하이라이트(단독 풀샷)를 경계로 세그먼트를 나눠 페이지를 만든다 — 모든 페이지가 rest 의 연속 구간 · 순서 불변 */
+  function buildAttempt(rest, soloSet, flagSet, prevSize, photos) {
     const pages = [];
-    const flip = { tall: false };
+    const memo = { last4: null };
     let prev = prevSize | 0;
     let seg = [];
     const flush = function (nextSize) {
       if (!seg.length) return true;
       const sizes = solveSizes(seg.length, prev, nextSize);
       if (!sizes) return false;
-      const chunks = assignGroups(seg, sizes, groups);
-      chunks.forEach(function (ids) {
-        pages.push(makePage(ids, {}, photos, flagSet, flip));
+      let idx = 0;
+      sizes.forEach(function (k) {
+        const ids = seg.slice(idx, idx + k);
+        idx += k;
+        pages.push(makePage(ids, {}, photos, flagSet, memo));
         prev = ids.length;
       });
       seg = [];
@@ -141,9 +136,10 @@
     };
     for (let i = 0; i < rest.length; i += 1) {
       const id = rest[i];
-      if (soloSet[id]) {
+      // 바로 앞 페이지도 1장(단독 풀샷/어제의 1장)이면 또 1장을 붙이지 않고 일반 페이지 칸에 highlight 강조로 남긴다
+      if (soloSet[id] && prev !== 1) {
         if (!flush(1)) return null;
-        pages.push(makePage([id], { highlight: true }, photos, flagSet, flip));
+        pages.push(makePage([id], { highlight: true }, photos, flagSet, memo));
         prev = 1;
       } else seg.push(id);
     }
@@ -152,12 +148,12 @@
   }
 
   /**
-   * 하루의 페이지 목록.
-   * @param day  trip.days[di] (layoutPlan 이 있으면 활용)
+   * 하루의 페이지 목록 — 페이지 간 · 페이지 안 모두 100% 시간순.
+   * @param day  trip.days[di] (layoutPlan 이 있으면 highlights 활용)
    * @param pids 그 날 유지(빼지 않은) 사진 id — 시간순. 첫 번째가 오프너 대표 사진
    * @param photos state.photos (Map id → photo)
    * @param prevSize 직전 날 마지막 페이지의 장수 (날이 바뀔 때도 같은 장수 연속 금지)
-   * @returns [{ ids, size, key, cls, printCls, solo?, highlight?, polaroid?, contain?, mainId? }]  (0~n개, 첫 페이지가 day-gallery)
+   * @returns [{ ids, size, key, cls, printCls, hiIds, solo?, highlight?, polaroid?, contain?, mainId? }]  (0~n개, 첫 페이지가 day-gallery)
    */
   function dayPages(day, pids, photos, prevSize) {
     const rest = (pids || []).slice(1);
@@ -166,41 +162,33 @@
     rest.forEach(function (id) { inRest[id] = true; });
     const plan = (day && day.layoutPlan && typeof day.layoutPlan === 'object') ? day.layoutPlan : null;
     const flagList = [];
-    const groups = [];
     if (plan) {
       (Array.isArray(plan.highlights) ? plan.highlights : []).forEach(function (id) {
         if (typeof id === 'string' && inRest[id] && flagList.indexOf(id) < 0 && flagList.length < 2) flagList.push(id);
-      });
-      (Array.isArray(plan.groups) ? plan.groups : []).forEach(function (g) {
-        if (!Array.isArray(g) || g.length < 2 || g.length > 4) return;
-        const seen = {};
-        const ok = g.every(function (id) {
-          if (typeof id !== 'string' || !inRest[id] || seen[id]) return false;
-          seen[id] = true; return true;
-        });
-        if (ok) groups.push(g.slice());
       });
     }
     const flagSet = {};
     flagList.forEach(function (id) { flagSet[id] = true; });
 
     // 하이라이트는 단독 1장 풀샷으로 — 자리(장수 맞춤)가 안 되면 뒤쪽 하이라이트부터 하나씩 일반 사진으로 되돌린다
-    let solo = flagList.slice();
+    // (되돌린 하이라이트는 순서를 바꾸지 않고 그 칸에 emphasize 표시만 남긴다)
+    const solo = flagList.slice();
     let pages = null;
     for (let drop = 0; drop <= solo.length && !pages; drop += 1) {
       const soloSet = {};
       solo.slice(0, solo.length - drop).forEach(function (id) { soloSet[id] = true; });
-      pages = buildAttempt(rest, soloSet, flagSet, groups, prevSize, photos);
+      pages = buildAttempt(rest, soloSet, flagSet, prevSize, photos);
     }
     if (!pages) {
       const soloSet = {};
       solo.forEach(function (id) { soloSet[id] = true; });
-      pages = buildAttempt(rest, soloSet, flagSet, groups, 0, photos);
+      pages = buildAttempt(rest, soloSet, flagSet, 0, photos);
     }
     if (!pages) {
-      // 마지막 안전장치 — 4장씩 (연속 반복 규칙이 성립할 수 없는 아주 드문 경우)
+      // 마지막 안전장치 — 시간순 그대로 4장씩 (연속 반복 규칙이 성립할 수 없는 아주 드문 경우)
       pages = [];
-      for (let i = 0; i < rest.length; i += 4) pages.push(makePage(rest.slice(i, i + 4), {}, photos, flagSet, { tall: false }));
+      const memo = { last4: null };
+      for (let i = 0; i < rest.length; i += 4) pages.push(makePage(rest.slice(i, i + 4), {}, photos, flagSet, memo));
     }
     return pages;
   }
@@ -208,6 +196,7 @@
   V.layout = {
     dayPages: dayPages,
     solveSizes: solveSizes,
-    isPortrait: isPortrait
+    isPortrait: isPortrait,
+    isLandscape: isLandscape
   };
 })(window.Voyage = window.Voyage || {});

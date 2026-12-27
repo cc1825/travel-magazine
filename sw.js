@@ -1,5 +1,5 @@
-/* Voyage · 여행 매거진 — offline app-shell cache (v19: 단일 ✨ AI로 정리 버튼 · AI 하이라이트 · 1·2·3·4장 매거진 레이아웃 리듬) */
-const CACHE = 'voyage-shell-v19';
+/* Voyage · 여행 매거진 — offline app-shell cache (v20: 100% 시간순 · 다양한 레이아웃(stack·btm·feat) · 폴라로이드 여백 수정 · 중복 사진 비교·교체 시트 · EDITOR’S NOTE 오프너 이동 · SVG 컨트롤 · 캡션 밀림 수정) */
+const CACHE = 'voyage-shell-v20';
 const SHELL = [
   './',
   './index.html',

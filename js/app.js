@@ -61,6 +61,8 @@
   const btnPrev = $('#btnPrev'), btnNext = $('#btnNext'), btnPrevSide = $('#btnPrevSide'), btnNextSide = $('#btnNextSide');
   const btnManage = $('#btnManage'), btnSlide = $('#btnSlide'), btnLibrary = $('#btnLibrary');
   const photoSheet = $('#photoSheet'), librarySheet = $('#librarySheet'), uploadSheet = $('#uploadSheet'), manageSheet = $('#manageSheet');
+  const dupSheet = $('#dupSheet');
+  const dupEls = { sub: $('#dupSub'), grid: $('#dupGrid'), both: $('#dupKeepBoth') };
   const psImg = $('#psImg'), psIndex = $('#psIndex'), psGps = $('#psGps');
   const psPlace = $('#psPlace'), psCaption = $('#psCaption'), psDate = $('#psDate');
   const psPin = $('#psPin'), psLatLng = $('#psLatLng'), psPinApply = $('#psPinApply'), psPinOpen = $('#psPinOpen'), psMapSub = $('#psMapSub');
@@ -86,7 +88,7 @@
   const slideOverlay = $('#slideOverlay');
   const slideEls = {
     stage: $('#slideStage'), layerA: $('#slideLayerA'), layerB: $('#slideLayerB'), imgA: $('#slideImgA'), imgB: $('#slideImgB'),
-    count: $('#slideCount'), close: $('#slideClose'), prev: $('#slidePrev'), next: $('#slideNext'), play: $('#slidePlay'),
+    count: $('#slideCount'), close: $('#slideClose'), prev: $('#slidePrev'), next: $('#slideNext'), play: $('#slidePlay'), playLabel: $('#slidePlayLabel'),
     day: $('#slideDay'), place: $('#slidePlace'), text: $('#slideText')
   };
   const mqDesktop = window.matchMedia('(min-width: 900px)');
@@ -99,6 +101,7 @@
   };
   const dirtyPhotos = new Set();
   let saveTimer = null, sheetPhotoId = null, libUrls = [];
+  let dupSheetPid = null;
   let aiNoteText = '', aiNoteError = false;
 
   /* ------------------------------------------------------------------------
@@ -288,13 +291,14 @@
       views.push({
         kind: 'day', day: di, part: 0, heroId: lay.heroId,
         heroPick: !!(lay.heroId && planHighlights(day).indexOf(lay.heroId) >= 0),
-        restIds: first ? first.ids : [], pageCls: first ? first.cls : '', pageSize: first ? first.size : 0, pageHi: first ? !!first.highlight : false,
+        restIds: first ? first.ids : [], restHiIds: first ? (first.hiIds || []) : [],
+        pageCls: first ? first.cls : '', pageSize: first ? first.size : 0, pageHi: first ? !!first.highlight : false,
         pages: ['opener', 'gallery']
       });
       lay.pages.slice(1).forEach(function (pg, ci) {
         views.push({
           kind: 'cont', day: di, part: ci + 1, photoIds: pg.ids,
-          pageCls: pg.cls, pageSize: pg.size, pageHi: !!pg.highlight, pageKey: pg.key, pages: ['cont']
+          pageCls: pg.cls, pageSize: pg.size, pageHi: !!pg.highlight, pageHiIds: pg.hiIds || [], pageKey: pg.key, pages: ['cont']
         });
       });
     });
@@ -466,12 +470,13 @@
     '</section>';
   }
 
-  function galleryCardHTML(p, polaroid) {
+  function galleryCardHTML(p, polaroid, hi) {
     const no = state.photoNo.get(p.id) || 1;
-    return '<div class="ph-card' + (polaroid ? ' polaroid' : '') + '">' +
+    return '<div class="ph-card' + (polaroid ? ' polaroid' : '') + (hi ? ' hi' : '') + '">' +
       '<figure class="photo" data-photo-id="' + p.id + '" data-action="photo" title="탭해서 크게 보고 편집">' +
         '<img src="' + V.photo.src(p) + '" data-pid="' + esc(p.id) + '" alt="' + esc(p.caption || p.place || '여행 사진') + '">' +
         '<span class="photo-no">' + pad2(no) + '</span>' +
+        (hi ? '<span class="photo-pick">★ PICK</span>' : '') +
       '</figure>' + capHTML(p, no) +
     '</div>';
   }
@@ -480,6 +485,7 @@
     const day = state.trip.days[view.day];
     const hero = view.heroId ? state.photos.get(view.heroId) : null;
     const rest = (view.restIds || []).map(function (id) { return state.photos.get(id); }).filter(Boolean);
+    const restHi = view.restHiIds || [];
     const heroNo = hero ? (state.photoNo.get(hero.id) || 1) : 0;
     const gridCls = view.pageCls || ('layout-' + Math.max(1, Math.min(rest.length, 4)));
     const kept = keptPids(day);
@@ -490,6 +496,11 @@
         '<div class="opener-kicker"><span class="day-pill">DAY ' + pad2(view.day + 1) + '</span><span class="opener-date">' + u.dateEditorial(day.date) + '</span>' + (view.heroPick ? pick : '') + '</div>' +
         '<h2 class="opener-title" contenteditable="plaintext-only" spellcheck="false" data-edit="day.' + view.day + '.title" data-placeholder="이 날의 제목">' + esc(day.title) + '</h2>' +
       '</header>' +
+      /* v20 — EDITOR’S NOTE 는 그날 전체의 도입 요약 글이라 오프너(날짜 제목 바로 아래)에 둔다 */
+      '<div class="opener-note">' +
+        '<div class="opener-note-head"><span class="gal-kicker">EDITOR’S NOTE</span><span class="gal-daymark">' + u.dateShort(day.date) + '</span></div>' +
+        '<p class="gal-note" contenteditable="plaintext-only" spellcheck="false" data-edit="day.' + view.day + '.note" data-multiline="1" data-placeholder="오늘의 기억을 한 문단으로 남겨보세요">' + esc(day.note) + '</p>' +
+      '</div>' +
       (hero ?
         '<figure class="opener-photo photo" data-photo-id="' + hero.id + '" data-action="photo" title="탭해서 크게 보고 편집">' +
           '<img src="' + V.photo.src(hero) + '" data-pid="' + esc(hero.id) + '" alt="' + esc(hero.caption || hero.place || '여행 사진') + '">' +
@@ -499,11 +510,12 @@
       '<footer class="page-foot"><span>VOYAGE JOURNAL</span><span>DAY ' + pad2(view.day + 1) + ' — ' + u.dateShort(day.date) + '</span></footer>' +
     '</article>';
 
+    /* v20 — 갤러리 페이지는 사진에만 집중 (EDITOR’S NOTE 는 오프너로 이동)
+       단, 갤러리 첫 페이지가 AI 하이라이트 단독 풀샷이면 그 페이지에만 EDITOR’S PICK 칩을 붙인다 */
     const gallery = '<article class="page right day-gallery" data-page="gallery" data-day="' + view.day + '">' +
-      '<div class="gal-head"><span class="gal-kicker">EDITOR’S NOTE</span><span class="gal-daymark">' + u.dateShort(day.date) + '</span></div>' +
-      '<p class="gal-note" contenteditable="plaintext-only" spellcheck="false" data-edit="day.' + view.day + '.note" data-multiline="1" data-placeholder="오늘의 기억을 한 문단으로 남겨보세요">' + esc(day.note) + '</p>' +
+      (view.pageHi ? '<div class="gal-pickbar"><span class="cont-pick">EDITOR’S PICK</span></div>' : '') +
       (rest.length ?
-        '<div class="gal-grid ' + gridCls + '" data-layout="' + (view.pageSize || rest.length) + '">' + rest.map(function (p) { return galleryCardHTML(p, gridCls.indexOf('polaroid') >= 0); }).join('') + '</div>'
+        '<div class="gal-grid ' + gridCls + '" data-layout="' + (view.pageSize || rest.length) + '">' + rest.map(function (p) { return galleryCardHTML(p, gridCls.indexOf('polaroid') >= 0, restHi.indexOf(p.id) >= 0); }).join('') + '</div>'
         : '<div class="gal-grid layout-empty" data-layout="0"><span class="gal-empty">사진을 더 올리면 이 페이지에 나란히 놓여요</span></div>') +
       '<footer class="page-foot"><span>DAY ' + pad2(view.day + 1) + ' — ' + u.dateShort(day.date) + '</span><span>' + kept.length + ' PHOTO' + (kept.length === 1 ? '' : 'S') + '</span></footer>' +
     '</article>';
@@ -516,11 +528,12 @@
     const photos = (view.photoIds || []).map(function (id) { return state.photos.get(id); }).filter(Boolean);
     const gridCls = view.pageCls || ('layout-' + Math.max(1, Math.min(photos.length, 4)));
     const polaroid = gridCls.indexOf('polaroid') >= 0;
+    const hiIds = view.pageHiIds || [];
     const pick = view.pageHi ? '<span class="cont-pick">EDITOR’S PICK</span>' : '';
     return '<section class="view view-cont" data-view="' + vi + '" data-kind="cont" data-day="' + view.day + '" data-layout="' + (view.pageSize || photos.length) + '" data-highlight="' + (view.pageHi ? '1' : '0') + '">' +
       '<article class="page wide day-cont" data-page="cont" data-day="' + view.day + '">' +
         '<div class="cont-label"><span class="day-pill">DAY ' + pad2(view.day + 1) + '</span><span class="opener-date">' + u.dateEditorial(day.date) + ' · CONTINUED</span>' + pick + '</div>' +
-        '<div class="gal-grid cont-grid ' + gridCls + '" data-layout="' + (view.pageSize || photos.length) + '">' + photos.map(function (p) { return galleryCardHTML(p, polaroid); }).join('') + '</div>' +
+        '<div class="gal-grid cont-grid ' + gridCls + '" data-layout="' + (view.pageSize || photos.length) + '">' + photos.map(function (p) { return galleryCardHTML(p, polaroid, hiIds.indexOf(p.id) >= 0); }).join('') + '</div>' +
         '<footer class="page-foot"><span>DAY ' + pad2(view.day + 1) + ' — ' + u.dateShort(day.date) + '</span><span>' + keptPids(day).length + ' PHOTOS</span></footer>' +
       '</article>' +
     '</section>';
@@ -1613,6 +1626,7 @@
   }
   function closeManageSheet() {
     if (manageSheet.hidden) return;
+    if (dupSheet && !dupSheet.hidden) closeDupSheet();
     manageSheet.hidden = true;
     saveNow();
     renderBook();
@@ -1625,21 +1639,24 @@
   }
   function mgCardHTML(p, isOut) {
     const isCover = state.trip.coverPhotoId === p.id;
+    const isDup = isOut && p.removed === 'ai';
     const badges = [];
     if (isCover) badges.push('<span class="mg-badge b-cover">표지</span>');
-    if (isOut) badges.push('<span class="mg-badge ' + (p.removed === 'ai' ? 'b-dup' : 'b-manual') + '">' + (p.removed === 'ai' ? 'AI 중복' : '내가 뺌') + '</span>');
+    if (isOut) badges.push('<span class="mg-badge ' + (isDup ? 'b-dup' : 'b-manual') + '">' + (isDup ? 'AI 중복' : '내가 뺌') + '</span>');
     const actions = [];
     if (isOut) {
       actions.push('<button class="mg-mini" type="button" data-mg-keep="' + esc(p.id) + '">살리기</button>');
+      if (isDup) actions.push('<button class="mg-mini dup" type="button" data-mg-compare="' + esc(p.id) + '">비교</button>');
     } else {
       if (!isCover) actions.push('<button class="mg-mini" type="button" data-mg-cover="' + esc(p.id) + '">표지 지정</button>');
       actions.push('<button class="mg-mini warn" type="button" data-mg-out="' + esc(p.id) + '">빼기</button>');
     }
     const num = state.photoNo.get(p.id);
-    return '<div class="mg-card' + (isCover ? ' is-cover' : '') + '" data-mg-card="' + esc(p.id) + '">' +
+    return '<div class="mg-card' + (isCover ? ' is-cover' : '') + (isDup ? ' is-dup' : '') + '" data-mg-card="' + esc(p.id) + '"' +
+      (isDup ? ' data-mg-dup="' + esc(p.id) + '" role="button" tabindex="0" title="중복 사진 비교 — 눌러서 골라 바꾸기"' : '') + '>' +
       '<div class="mg-thumb"><img src="' + V.photo.thumb(p) + '" data-pid="' + esc(p.id) + '" alt="" loading="lazy">' +
         (num ? '<span class="mg-no">' + pad2(num) + '</span>' : '') + badges.join('') + '</div>' +
-      '<div class="mg-meta"><span class="mg-when">' + esc(fmtWhen(p)) + '</span></div>' +
+      '<div class="mg-meta"><span class="mg-when">' + esc(fmtWhen(p)) + '</span>' + (isDup ? '<span class="mg-dupcue">눌러서 비교</span>' : '') + '</div>' +
       '<div class="mg-actions">' + actions.join('') + '</div></div>';
   }
   function renderManageSheet() {
@@ -1702,7 +1719,9 @@
 
     const list = state.mgTab === 'out' ? out : kept;
     if (list.length) {
-      mgEls.body.innerHTML = '<div class="mg-grid">' + list.map(function (p) { return mgCardHTML(p, state.mgTab === 'out'); }).join('') + '</div>';
+      const dupHint = (state.mgTab === 'out' && list.some(function (p) { return p.removed === 'ai'; }))
+        ? '<p class="mg-duphint">중복으로 제외된 사진을 누르면 나란히 놓고 비교해서 골라 바꿀 수 있어요.</p>' : '';
+      mgEls.body.innerHTML = dupHint + '<div class="mg-grid">' + list.map(function (p) { return mgCardHTML(p, state.mgTab === 'out'); }).join('') + '</div>';
     } else if (state.mgTab === 'out') {
       mgEls.body.innerHTML = '<div class="mg-empty">제외된 사진이 없어요 — 모두 포함돼 있어요.</div>';
     } else {
@@ -1712,19 +1731,166 @@
   }
   async function mgSetOut(pid) {
     const p = state.photos.get(pid); if (!p) return;
-    p.removed = 'manual'; p.manual = 'out'; markDirtyPhoto(p);
+    p.removed = 'manual'; p.manual = 'out'; p.dupOf = null; markDirtyPhoto(p);
     ensureCoverKept();
     await saveNow(); renderBook(); renderManageSheet(); toast('사진을 뺐어요');
   }
   async function mgSetKeep(pid) {
     const p = state.photos.get(pid); if (!p) return;
-    p.removed = null; p.manual = 'keep'; markDirtyPhoto(p);
+    p.removed = null; p.manual = 'keep'; p.dupOf = null; markDirtyPhoto(p);
     await saveNow(); renderBook(); renderManageSheet(); toast('사진을 되살렸어요');
   }
   async function mgSetCover(pid) {
     const p = state.photos.get(pid); if (!p) return;
     state.trip.coverPhotoId = p.id;
     await saveNow(); renderBook(); renderManageSheet(); toast('표지 사진으로 정했어요');
+  }
+
+  /* ---------- 중복 사진 비교 시트 (#dupSheet) — 제외된 AI 중복과 채택 사진을 나란히 놓고 골라 바꾼다 ---------- */
+  function photoDayOf(pid) {
+    const days = (state.trip && state.trip.days) || [];
+    for (let i = 0; i < days.length; i += 1) if ((days[i].photos || []).indexOf(pid) >= 0) return days[i];
+    return null;
+  }
+  function findPhotoAny(pid) {
+    if (!pid) return null;
+    if (state.photos.get(pid)) return state.photos.get(pid);
+    const k = String(pid).toLowerCase();
+    let hit = null;
+    tripPhotos(state.trip).forEach(function (p) { if (!hit && String(p.id).toLowerCase() === k) hit = p; });
+    return hit;
+  }
+  /** 예전 저장본(dupOf 없음)을 위해 — 같은 날의 포함 사진 중 촬영 시각이 가장 가까운 사진 */
+  function nearestKeptPhoto(p) {
+    const day = photoDayOf(p.id);
+    if (!day) return null;
+    const pt = V.photo.time(p);
+    let best = null, bestD = Infinity;
+    keptPids(day).forEach(function (id) {
+      if (id === p.id) return;
+      const k = state.photos.get(id);
+      if (!k) return;
+      const d = Math.abs(V.photo.time(k) - pt);
+      if (d < bestD) { bestD = d; best = k; }
+    });
+    return best;
+  }
+  function dupRepOf(p) {
+    if (!p) return { rep: null, legacy: true };
+    if (p.dupOf) {
+      const r = findPhotoAny(p.dupOf);
+      if (r && r.id !== p.id && isKeptPhoto(r)) return { rep: r, legacy: false };
+    }
+    return { rep: nearestKeptPhoto(p), legacy: true };
+  }
+  function dupGroupFor(pid) {
+    const p = state.photos.get(pid);
+    if (!p) return null;
+    if (isKeptPhoto(p)) return { rep: p, legacy: false, members: [p], selected: p };
+    const res = dupRepOf(p);
+    const rep = res.rep;
+    const day = photoDayOf(pid);
+    const inDay = {};
+    ((day && day.photos) || []).forEach(function (id) { inDay[id] = true; });
+    const members = [];
+    const seen = {};
+    const push = function (q) { if (q && !seen[q.id] && inDay[q.id]) { seen[q.id] = true; members.push(q); } };
+    if (rep) push(rep);
+    push(p);
+    tripPhotos(state.trip).forEach(function (q) {
+      if (q.id === p.id || (rep && q.id === rep.id)) return;
+      if (q.removed !== 'ai' || !inDay[q.id]) return;
+      if (res.legacy) {
+        const rr = dupRepOf(q).rep;
+        if (rr && rep && rr.id === rep.id) push(q);
+      } else if (q.dupOf && rep && String(q.dupOf).toLowerCase() === String(rep.id).toLowerCase()) {
+        push(q);
+      }
+    });
+    members.sort(function (a, b) {
+      if (rep && a.id === rep.id) return -1;
+      if (rep && b.id === rep.id) return 1;
+      return V.photo.time(a) - V.photo.time(b);
+    });
+    return { rep: rep, legacy: res.legacy, members: members, selected: p };
+  }
+  function dupInfoLine(p) {
+    const bits = [];
+    if (p.w && p.h) bits.push(p.w + ' × ' + p.h);
+    const nm = String(p.fileName || p.name || '').trim();
+    if (nm) bits.push(nm);
+    return bits.join(' · ');
+  }
+  function dupCardHTML(p, grp) {
+    const isRep = !!(grp.rep && grp.rep.id === p.id);
+    const kept = isKeptPhoto(p);
+    const num = state.photoNo.get(p.id);
+    const badge = kept
+      ? '<span class="dup-badge b-kept">' + (isRep ? '채택 중' : '포함됨') + '</span>'
+      : '<span class="dup-badge b-out">제외됨</span>';
+    const info = dupInfoLine(p);
+    return '<div class="dup-card' + (isRep ? ' is-kept' : '') + '" data-dup-card="' + esc(p.id) + '">' +
+      '<div class="dup-thumb"><img src="' + V.photo.thumb(p) + '" data-pid="' + esc(p.id) + '" alt="">' + badge +
+        (num ? '<span class="dup-no">' + pad2(num) + '</span>' : '') + '</div>' +
+      '<div class="dup-meta"><span class="dup-when">' + esc(fmtWhen(p)) + '</span>' +
+        (info ? '<span class="dup-res">' + esc(info) + '</span>' : '') + '</div>' +
+      (isRep ? '<div class="dup-hold">지금 매거진에 들어 있어요</div>' : '<button class="dup-pick" type="button" data-dup-swap="' + esc(p.id) + '">이 사진으로 교체</button>') +
+    '</div>';
+  }
+  function renderDupSheet() {
+    if (!dupSheet || dupSheet.hidden || !dupSheetPid) return;
+    const grp = dupGroupFor(dupSheetPid);
+    if (!grp) { closeDupSheet(); return; }
+    if (dupEls.sub) {
+      dupEls.sub.textContent = grp.legacy
+        ? '가까운 사진과 비교 — 같은 날 찍은 포함 사진 중 시각이 가장 가까운 사진이에요.'
+        : 'AI가 중복으로 제외한 컷과 채택된 사진이에요 — 더 마음에 드는 사진으로 바꿀 수 있어요.';
+    }
+    dupEls.grid.innerHTML = grp.members.map(function (p) { return dupCardHTML(p, grp); }).join('');
+    const alt = grp.members.filter(function (m) { return !isKeptPhoto(m); });
+    if (dupEls.both) { dupEls.both.hidden = !alt.length; dupEls.both.disabled = !alt.length; }
+    if (V.photo && V.photo.checkDom) V.photo.checkDom(dupEls.grid);
+  }
+  function openDupSheet(pid) {
+    if (!state.trip) return;
+    const p = state.photos.get(pid);
+    if (!p || p.removed !== 'ai') return;
+    dupSheetPid = pid;
+    dupSheet.hidden = false;
+    renderDupSheet();
+  }
+  function closeDupSheet() {
+    if (!dupSheet || dupSheet.hidden) return;
+    dupSheet.hidden = true;
+    dupSheetPid = null;
+  }
+  async function dupSwap(pid) {
+    const chosen = state.photos.get(pid);
+    if (!chosen || !state.trip) return;
+    const grp = dupGroupFor(dupSheetPid || pid);
+    const oldRep = grp && grp.rep && grp.rep.id !== chosen.id ? grp.rep : null;
+    chosen.removed = null; chosen.manual = 'keep'; chosen.dupOf = null; markDirtyPhoto(chosen);
+    if (oldRep) {
+      oldRep.removed = 'manual'; oldRep.manual = 'out'; oldRep.dupOf = chosen.id; markDirtyPhoto(oldRep);
+      tripPhotos(state.trip).forEach(function (q) {
+        if (q.id === chosen.id || q.id === oldRep.id) return;
+        if (q.removed === 'ai' && q.dupOf && String(q.dupOf).toLowerCase() === String(oldRep.id).toLowerCase()) {
+          q.dupOf = chosen.id; markDirtyPhoto(q);
+        }
+      });
+    }
+    ensureCoverKept();
+    await saveNow(); renderBook(); renderManageSheet(); closeDupSheet(); toast('이 사진으로 교체했어요');
+  }
+  async function dupKeepBoth() {
+    if (!state.trip || !dupSheetPid) return;
+    const grp = dupGroupFor(dupSheetPid);
+    if (!grp) { closeDupSheet(); return; }
+    grp.members.forEach(function (m) {
+      if (!isKeptPhoto(m)) { m.removed = null; m.manual = 'keep'; markDirtyPhoto(m); }
+      m.dupOf = null;
+    });
+    await saveNow(); renderBook(); renderManageSheet(); closeDupSheet(); toast('둘 다 남겼어요');
   }
 
   let aiClearConfirm = false, aiClearTimer = null;
@@ -1791,8 +1957,8 @@
   function printCap(p, no) {
     return '<div class="print-cap"><span class="no">' + pad2(no) + '</span><span><span class="place">' + esc(p.place || '') + '</span><span class="text">' + esc(p.caption || '') + '</span></span></div>';
   }
-  function printPhotoCell(p, no) {
-    return '<div class="print-cell"><div class="ph"><img src="' + V.photo.src(p) + '" data-pid="' + esc(p.id) + '" alt=""></div>' + printCap(p, no) + '</div>';
+  function printPhotoCell(p, no, hi) {
+    return '<div class="print-cell' + (hi ? ' hi' : '') + '"><div class="ph"><img src="' + V.photo.src(p) + '" data-pid="' + esc(p.id) + '" alt=""></div>' + printCap(p, no) + '</div>';
   }
   function printSig() {
     if (!state.trip) return '';
@@ -1875,9 +2041,9 @@
       const keptN = keptPids(day).length;
       const pages = layouts[di].pages;
       const first = pages[0] || null;
-      const cell = function (p) { return printPhotoCell(p, state.photoNo.get(p.id) || 1); };
+      const cell = function (p, hi) { return printPhotoCell(p, state.photoNo.get(p.id) || 1, hi); };
       const gridHTML = first
-        ? '<div class="print-grid ' + first.printCls + '">' + first.ids.map(function (id) { const p = state.photos.get(id); return p ? cell(p) : ''; }).join('') + '</div>'
+        ? '<div class="print-grid ' + first.printCls + '">' + first.ids.map(function (id) { const p = state.photos.get(id); return p ? cell(p, (first.hiIds || []).indexOf(id) >= 0) : ''; }).join('') + '</div>'
         : '<div class="print-empty-grid"><span>사진을 더 올리면 이 페이지에 나란히 놓아요</span></div>';
       parts.push('<section class="print-page print-spread print-day" data-day="' + di + '">' +
         '<div class="ps-gutter" aria-hidden="true"></div>' +
@@ -1885,12 +2051,12 @@
           '<div class="ps-half ps-left"><div class="ps-inner print-opener">' +
             '<div class="print-day-head"><span class="print-pill">' + dayLabel + '</span><span class="print-day-date">' + u.dateEditorial(day.date) + '</span>' + (layouts[di].heroId && planHighlights(day).indexOf(layouts[di].heroId) >= 0 ? '<span class="print-pick">EDITOR’S PICK</span>' : '') + '</div>' +
             '<h2 class="print-day-title">' + esc(day.title || '') + '</h2>' +
+            /* v20 — 인쇄 날짜 펼침면 왼쪽(오프너)에 EDITOR’S NOTE, 오른쪽(첫 갤러리)은 사진만 */
+            (day.note ? '<div class="print-opener-note"><div class="print-galhead"><span class="print-gal-kicker">EDITOR’S NOTE</span><span class="print-day-date">' + shortDate + '</span></div><p class="print-note">' + esc(day.note) + '</p></div>' : '') +
             (hero ? '<div class="print-hero"><div class="ph"><img src="' + V.photo.src(hero) + '" data-pid="' + esc(hero.id) + '" alt=""></div>' + printCap(hero, state.photoNo.get(hero.id) || 1) + '</div>' : '<div class="print-empty">이 날의 사진을 더 올려보세요</div>') +
             '<footer class="print-foot"><span>' + title + '</span><span>' + dayLabel + ' — ' + shortDate + '</span></footer>' +
           '</div></div>' +
           '<div class="ps-half ps-right"><div class="ps-inner print-gallery">' +
-            '<div class="print-galhead"><span class="print-gal-kicker">EDITOR’S NOTE</span><span class="print-day-date">' + shortDate + '</span></div>' +
-            (day.note ? '<p class="print-note">' + esc(day.note) + '</p>' : '') +
             gridHTML +
             '<footer class="print-foot"><span>' + dayLabel + ' — ' + shortDate + '</span><span>' + keptN + ' PHOTO' + (keptN === 1 ? '' : 'S') + ' · ' + pad2(dayPages[di].start) + '</span></footer>' +
           '</div></div>' +
@@ -1900,7 +2066,7 @@
       pages.slice(1).forEach(function (pgd, ci) {
         parts.push('<section class="print-page print-cont" data-day="' + di + '" data-layout="' + pgd.key + '"' + (pgd.highlight ? ' data-highlight="1"' : '') + '>' +
           '<div class="print-day-head"><span class="print-pill">' + dayLabel + '</span><span class="print-day-date">' + u.dateEditorial(day.date) + ' · CONTINUED</span>' + (pgd.highlight ? '<span class="print-pick">EDITOR’S PICK</span>' : '') + '</div>' +
-          '<div class="print-grid ' + pgd.printCls + '">' + pgd.ids.map(function (id) { const p = state.photos.get(id); return p ? cell(p) : ''; }).join('') + '</div>' +
+          '<div class="print-grid ' + pgd.printCls + '">' + pgd.ids.map(function (id) { const p = state.photos.get(id); return p ? cell(p, (pgd.hiIds || []).indexOf(id) >= 0) : ''; }).join('') + '</div>' +
           '<footer class="print-foot"><span>' + title + ' · ' + dayLabel + ' — ' + shortDate + '</span><span>' + pad2(dayPages[di].start + 1 + ci) + '</span></footer>' +
         '</section>');
       });
@@ -1994,8 +2160,11 @@
     slideEls.count.textContent = (slide.index + 1) + ' / ' + slide.list.length;
   }
   function paintSlidePlay() {
-    slideEls.play.textContent = slide.playing ? '⏸ 일시정지' : '▶ 재생';
-    slideEls.play.setAttribute('aria-label', slide.playing ? '일시정지' : '재생');
+    // 아이콘은 인라인 SVG (재생/일시정지 모양은 .is-paused 클래스로 CSS 가 바꾼다) — 이모지 텍스트 없음
+    const label = slide.playing ? '일시정지' : '재생';
+    if (slideEls.playLabel) slideEls.playLabel.textContent = label;
+    slideEls.play.setAttribute('aria-label', label);
+    slideEls.play.setAttribute('aria-pressed', slide.playing ? 'true' : 'false');
     slideOverlay.classList.toggle('is-paused', !slide.playing);
   }
   function slideShow(index) {
@@ -2035,6 +2204,7 @@
     if (!pinSheet.hidden) closePinSheet();
     if (!uploadSheet.hidden) closeUploadSheet();
     if (!librarySheet.hidden) closeLibrary();
+    if (dupSheet && !dupSheet.hidden) closeDupSheet();
     slide.list = list;
     slide.index = 0;
     slide.playing = true;
@@ -2222,6 +2392,10 @@
       if (keepBtn) { mgSetKeep(keepBtn.dataset.mgKeep); return; }
       const covBtn = e.target.closest('[data-mg-cover]');
       if (covBtn) { mgSetCover(covBtn.dataset.mgCover); return; }
+      const cmpBtn = e.target.closest('[data-mg-compare]');
+      if (cmpBtn) { openDupSheet(cmpBtn.dataset.mgCompare); return; }
+      const dupCard = e.target.closest('[data-mg-dup]');
+      if (dupCard) { openDupSheet(dupCard.dataset.mgDup); return; }
       if (e.target.closest('#mgAdd')) { closeManageSheet(); openUploadSheet('append'); return; }
       if (e.target.closest('#mgPdf')) { printBook(); return; }
       if (e.target.closest('#mgDone')) { closeManageSheet(); return; }
@@ -2236,6 +2410,16 @@
       if (e.target.closest('#aiKeyTest')) { testKey(); return; }
       if (e.target.closest('#aiKeyClear')) { clearKeyClick(); return; }
     });
+
+    // 중복 사진 비교 시트 (#dupSheet)
+    if (dupSheet) {
+      dupSheet.addEventListener('click', function (e) {
+        if (e.target === dupSheet || e.target.closest('[data-close]') || e.target.closest('#dupClose')) { closeDupSheet(); return; }
+        const sw = e.target.closest('[data-dup-swap]');
+        if (sw) { dupSwap(sw.dataset.dupSwap); return; }
+        if (e.target.closest('#dupKeepBoth, [data-dup-both]')) { dupKeepBoth(); return; }
+      });
+    }
 
     // slideshow overlay (컨트롤 · 스와이프 · 화면 탭으로 컨트롤 표시/숨김)
     slideOverlay.addEventListener('click', function (e) {
@@ -2323,6 +2507,7 @@
         return;
       }
       if (e.key === 'Escape') {
+        if (dupSheet && !dupSheet.hidden) { closeDupSheet(); return; }
         if (!pinSheet.hidden) { closePinSheet(); return; }
         if (!uploadSheet.hidden) { closeUploadSheet(); return; }
         if (!manageSheet.hidden) { closeManageSheet(); return; }
@@ -2335,7 +2520,7 @@
       const ae = document.activeElement;
       const editing = ae && (ae.isContentEditable || ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT');
       if (editing) return;
-      if (!pinSheet.hidden || !photoSheet.hidden || !librarySheet.hidden || !manageSheet.hidden || !uploadSheet.hidden) return;
+      if (!pinSheet.hidden || !photoSheet.hidden || !librarySheet.hidden || !manageSheet.hidden || !uploadSheet.hidden || (dupSheet && !dupSheet.hidden)) return;
       if (e.key === 'ArrowRight') { e.preventDefault(); next(); }
       else if (e.key === 'ArrowLeft') { e.preventDefault(); prev(); }
     });
@@ -2439,6 +2624,9 @@
   V.openManageSheet = openManageSheet;
   V.closeManageSheet = closeManageSheet;
   V.renderManageSheet = renderManageSheet;
+  V.openDupSheet = openDupSheet;
+  V.closeDupSheet = closeDupSheet;
+  V.dupGroupFor = dupGroupFor;
   V.applyPlaceToDom = applyPlaceToDom;
   V.cityFromPlaces = cityFromPlaces;
   V.fillCityFallback = fillCityFallback;
@@ -2481,6 +2669,7 @@
       toggleSlidePlay: toggleSlidePlay, slideshowPhotos: slideshowPhotos, slideState: slide,
       isKeptPhoto: isKeptPhoto, keptPids: keptPids, tripPhotos: tripPhotos,
       mgSetOut: mgSetOut, mgSetKeep: mgSetKeep, mgSetCover: mgSetCover, parseLatLng: parseLatLng,
+      openDupSheet: openDupSheet, closeDupSheet: closeDupSheet, dupGroupFor: dupGroupFor, dupSwap: dupSwap, dupKeepBoth: dupKeepBoth,
       placeGroup: placeGroup, applyPlaceToGroup: applyPlaceToGroup, openPhotoSheet: openPhotoSheet, closePhotoSheet: closePhotoSheet,
       openPinSheet: openPinSheet, closePinSheet: closePinSheet, savePinToPhotos: savePinToPhotos, sameDayNoGps: sameDayNoGps,
       pinState: pinState, libraryCount: libraryCount,

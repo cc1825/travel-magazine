@@ -36,7 +36,7 @@
           <span class="lbl-long">사진 관리</span><span class="lbl-short">사진 관리</span>
         </button>
         <button id="btnSlide" class="btn-ghost" type="button" title="슬라이드쇼 · 전체 화면으로 보기">
-          <span class="lbl-long">▶ 슬라이드</span><span class="lbl-short">▶ 슬라이드</span>
+          <span class="lbl-long"><svg class="btn-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M8.4 5.4v13.2c0 .5.6.8 1 .5l10.1-6.6c.4-.2.4-.8 0-1L9.4 4.9c-.4-.3-1 0-1 .5z" fill="currentColor"/></svg>슬라이드</span><span class="lbl-short"><svg class="btn-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M8.4 5.4v13.2c0 .5.6.8 1 .5l10.1-6.6c.4-.2.4-.8 0-1L9.4 4.9c-.4-.3-1 0-1 .5z" fill="currentColor"/></svg>슬라이드</span>
         </button>
       </div>
     </header>
@@ -234,6 +234,23 @@
     </div>
   </div>
 
+  <!-- 중복 사진 비교 시트 (#dupSheet) — 제외된 AI 중복과 채택 사진을 나란히 놓고 골라 바꾼다 -->
+  <div class="sheet-backdrop" id="dupSheet" hidden>
+    <div class="sheet dup-sheet" role="dialog" aria-modal="true" aria-label="중복 사진 비교">
+      <button class="sheet-close" data-close="dupSheet" type="button" aria-label="닫기">×</button>
+      <div class="dup-head">
+        <p class="kicker">DUPLICATES</p>
+        <h2 class="dup-title serif">중복 사진 비교</h2>
+        <p class="dup-sub" id="dupSub">—</p>
+      </div>
+      <div class="dup-grid" id="dupGrid"></div>
+      <div class="dup-foot">
+        <button class="dup-both" id="dupKeepBoth" data-dup-both="1" type="button">둘 다 살리기</button>
+        <button class="dup-done" id="dupClose" type="button">닫기</button>
+      </div>
+    </div>
+  </div>
+
   <!-- 여행 목록 시트 -->
   <div class="sheet-backdrop" id="librarySheet" hidden>
     <div class="sheet library-sheet" role="dialog" aria-modal="true" aria-label="내 여행들">
@@ -282,7 +299,7 @@
     </div>
     <div class="slide-chrome slide-top">
       <span class="slide-count" id="slideCount">1 / 1</span>
-      <button class="slide-btn slide-close" id="slideClose" type="button" aria-label="슬라이드쇼 닫기">✕</button>
+      <button class="slide-btn slide-close" id="slideClose" type="button" aria-label="슬라이드쇼 닫기"><svg class="slide-svg" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
     </div>
     <div class="slide-chrome slide-caption" id="slideCaption">
       <span class="slide-day" id="slideDay"></span>
@@ -290,9 +307,9 @@
       <p class="slide-text" id="slideText"></p>
     </div>
     <div class="slide-chrome slide-controls">
-      <button class="slide-btn" id="slidePrev" type="button" aria-label="이전 사진">‹</button>
-      <button class="slide-btn slide-play" id="slidePlay" type="button" aria-label="일시정지">⏸ 일시정지</button>
-      <button class="slide-btn" id="slideNext" type="button" aria-label="다음 사진">›</button>
+      <button class="slide-btn slide-nav" id="slidePrev" type="button" aria-label="이전 사진"><svg class="slide-svg" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M14.5 5.5L8 12l6.5 6.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      <button class="slide-btn slide-play" id="slidePlay" type="button" aria-label="일시정지" aria-pressed="true"><svg class="slide-svg ico-pause" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="7" y="5" width="3.2" height="14" rx="0.9" fill="currentColor"/><rect x="13.8" y="5" width="3.2" height="14" rx="0.9" fill="currentColor"/></svg><svg class="slide-svg ico-play" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M8.4 5.4v13.2c0 .5.6.8 1 .5l10.1-6.6c.4-.2.4-.8 0-1L9.4 4.9c-.4-.3-1 0-1 .5z" fill="currentColor"/></svg><span class="slide-play-label" id="slidePlayLabel">일시정지</span></button>
+      <button class="slide-btn slide-nav" id="slideNext" type="button" aria-label="다음 사진"><svg class="slide-svg" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9.5 5.5L16 12l-6.5 6.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
     </div>
   </div>
 
