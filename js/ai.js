@@ -384,11 +384,12 @@
         if (acc.duplicates.indexOf(k) < 0) acc.duplicates.push(k);
       });
     }
-    // 2) places — GPS 있고 장소가 비어 있는 이 배치 사진만
+    // 2) places — GPS 있고 장소가 비어 있는 이 배치 사진만 (직접 고친 장소 placeEdited 는 절대 건드리지 않는다)
     if (res.places != null) {
       placeMap(res.places).forEach(function (v, k) {
         const p = byKey.get(k);
         if (!p || p.lat == null || p.lng == null) return;
+        if (p.placeEdited === true) return;
         if (String(p.place || '').trim()) return;
         if (!acc.places[k]) acc.places[k] = v;
       });
@@ -425,7 +426,8 @@
     const dupSet = new Set(acc.duplicates);
     // applyJob 과 같은 규칙 — 직접 살리기(manual==='keep')한 사진은 중복 목록에 있어도 캡션·노트 대상에서 빠지지 않는다
     const kept = list.filter(function (p) { return isKeptByAi(p, dupSet); });
-    const missingCaps = kept.filter(function (p) { return !acc.captions[idKey(p.id)]; });
+    // 직접 손으로 적은 캡션(captionEdited)은 AI 가 덮지 않을 것이므로 보조 요청에서 빠지고 '비어 있음'도 아니다
+    const missingCaps = kept.filter(function (p) { return p.captionEdited !== true && !acc.captions[idKey(p.id)]; });
     if (missingCaps.length) {
       note(label + ' · 빠진 캡션 ' + missingCaps.length + '장만 다시 요청…', false);
       await u.nextFrame();
@@ -498,14 +500,21 @@
     photos.forEach(function (p) {
       if (p.removed) return;
       const c = acc.captions[idKey(p.id)];
+      if (p.captionEdited === true) {
+        // 직접 손으로 적은 캡션은 AI 가 절대 덮쓰지 않는다 — 채워진 캡션으로 센다 (빠진 캡션 아님)
+        captionsN += 1;
+        return;
+      }
       if (c) { p.caption = c.slice(0, 140); captionsN += 1; }
       if (!String(p.caption || '').trim()) missingCaps += 1;
     });
-    // 장소 — AI가 좌표로 짚어 준 places 는 장소가 비어 있는 GPS 사진에만 채운다
+    // 장소 — AI 가 좌표로 집어 준 places 는 장소가 비어 있는 GPS 사진에만 채운다.
+    // 직접 고친 장소(placeEdited)나 이미 적힌 장소는 절대 덮지 않는다
     let placesN = 0;
     if (acc.places && typeof acc.places === 'object') {
       photos.forEach(function (p) {
         if (p.lat == null || p.lng == null) return;
+        if (p.placeEdited === true) return;
         if (String(p.place || '').trim()) return;
         const pl = acc.places[idKey(p.id)];
         if (pl) { p.place = String(pl).slice(0, 80); placesN += 1; }
@@ -547,6 +556,7 @@
       places: placesN, dupGuarded: acc.dupGuarded || 0, dupGuardedIds: acc.dupGuardedIds || 0
     };
     trip.ai = ai;
+    trip.photoCount = photos.length - out.length; // 여행 목록(내 여행들)의 진짜 장수
     return ai;
   }
 

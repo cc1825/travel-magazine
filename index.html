@@ -63,12 +63,18 @@
       <button class="sheet-close" data-close="photoSheet" type="button" aria-label="닫기">×</button>
       <div class="ps-media"><img id="psImg" alt="선택한 사진"></div>
       <div class="ps-body">
-        <div class="ps-meta"><span id="psIndex">PHOTO 01</span><span id="psGps"></span></div>
+        <div class="ps-meta">
+          <span id="psIndex">PHOTO 01</span>
+          <span class="ps-gps-wrap">
+            <span id="psGps"></span>
+            <button id="psPinOpen" class="ps-pin-open" type="button">📍 핀 찍기</button>
+          </span>
+        </div>
         <div class="ps-pin" id="psPin" hidden>
-          <label class="field"><span>지도 핀 — 이 사진에는 위치(GPS)가 없어요 · 구글 지도에서 장소를 길게 눌러 좌표를 붙여넣기</span>
+          <label class="field"><span>이 사진에는 위치(GPS)가 없어요 — 앱 안 지도에서 핀을 찍거나, 좌표를 직접 넣어도 돼요</span>
             <span class="ps-pin-row">
               <input id="psLatLng" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="위도, 경도  예: 40.1421, 94.6620">
-              <button id="psPinApply" class="chip-btn" type="button">핀 찍기</button>
+              <button id="psPinApply" class="chip-btn" type="button">좌표 적용</button>
             </span>
           </label>
         </div>
@@ -86,6 +92,39 @@
           <button id="psNext" class="chip-btn" type="button">뒤로 →</button>
           <button id="psHero" class="chip-btn" type="button">이 날의 대표 사진</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 지도 핀 찍기 시트 — 앱 안 Leaflet 지도 (외부 지도 앱 링크 없음) -->
+  <div class="sheet-backdrop" id="pinSheet" hidden>
+    <div class="sheet pin-sheet" role="dialog" aria-modal="true" aria-label="지도에서 위치 정하기">
+      <button class="sheet-close" data-close="pinSheet" type="button" aria-label="닫기">×</button>
+      <div class="pin-head">
+        <p class="kicker">DROP A PIN</p>
+        <h2 class="pin-title serif">지도에서 위치 정하기</h2>
+        <p class="pin-sub" id="pinSub">—</p>
+      </div>
+      <div class="pin-search-row">
+        <input id="pinSearchInput" type="search" autocomplete="off" spellcheck="false" placeholder="장소 이름으로 검색 — 예: 外滩, Gyeongbokgung" aria-label="장소 검색">
+        <button id="pinSearchBtn" class="chip-btn" type="button">검색</button>
+      </div>
+      <p class="pin-search-state" id="pinSearchState" role="status" aria-live="polite"></p>
+      <ul class="pin-results" id="pinResults" hidden></ul>
+      <div class="pin-map-wrap">
+        <div id="pinMap" class="pin-map"></div>
+      </div>
+      <p class="pin-hint">지도를 눌러 핀을 꽂거나, 핀을 끌어서 옮겨 보세요.</p>
+      <div class="pin-readout">
+        <div class="pin-coords-row"><span class="pin-label">COORDINATES</span><span class="pin-coords" id="pinCoords">핀을 아직 찍지 않았어요</span></div>
+        <label class="field pin-place-field"><span>장소 이름</span>
+          <input id="pinPlaceInput" type="text" autocomplete="off" spellcheck="false" placeholder="핀을 찍으면 이름을 자동으로 찾아요 — 직접 적어도 돼요">
+        </label>
+        <p class="pin-place-state" id="pinPlaceState" role="status" aria-live="polite"></p>
+      </div>
+      <div class="pin-actions">
+        <button class="pin-save primary" id="pinSaveOne" type="button" disabled>이 사진에 저장</button>
+        <button class="pin-save" id="pinSaveDay" type="button" hidden disabled>같은 날 GPS 없는 0장에도 적용</button>
       </div>
     </div>
   </div>

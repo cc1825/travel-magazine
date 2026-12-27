@@ -63,8 +63,14 @@
   const photoSheet = $('#photoSheet'), librarySheet = $('#librarySheet'), uploadSheet = $('#uploadSheet'), manageSheet = $('#manageSheet');
   const psImg = $('#psImg'), psIndex = $('#psIndex'), psGps = $('#psGps');
   const psPlace = $('#psPlace'), psCaption = $('#psCaption'), psDate = $('#psDate');
-  const psPin = $('#psPin'), psLatLng = $('#psLatLng'), psPinApply = $('#psPinApply');
+  const psPin = $('#psPin'), psLatLng = $('#psLatLng'), psPinApply = $('#psPinApply'), psPinOpen = $('#psPinOpen');
   const psPrev = $('#psPrev'), psNext = $('#psNext'), psHero = $('#psHero'), psPlaceApply = $('#psPlaceApply');
+  const pinSheet = $('#pinSheet');
+  const pinEls = {
+    sub: $('#pinSub'), searchInput: $('#pinSearchInput'), searchBtn: $('#pinSearchBtn'), searchState: $('#pinSearchState'),
+    results: $('#pinResults'), mapEl: $('#pinMap'), coords: $('#pinCoords'), placeInput: $('#pinPlaceInput'),
+    placeState: $('#pinPlaceState'), saveOne: $('#pinSaveOne'), saveDay: $('#pinSaveDay')
+  };
   const libList = $('#libList');
   const dropOverlay = $('#dropOverlay'), busy = $('#busy'), busyText = $('#busyText'), busyBar = $('#busyBar'), toastEl = $('#toast');
   const fileInput = $('#fileInput'), jsonInput = $('#jsonInput');
@@ -98,6 +104,8 @@
   async function saveNow() {
     clearTimeout(saveTimer);
     if (!state.trip) return { ok: true, skipped: true };
+    // 여행 목록(내 여행들)이 열려 있는 여행이 아닌 다른 여행도 진짜 장수를 보여 줄 수 있게 함께 저장한다
+    state.trip.photoCount = keptCount(state.trip);
     state.trip.updatedAt = Date.now();
     const copy = JSON.parse(JSON.stringify(state.trip));
     const ids = Array.from(dirtyPhotos);
@@ -750,7 +758,11 @@
       scheduleSave();
     } else if (parts[0] === 'photo') {
       const p = state.photos.get(parts[1]); if (!p) return;
-      p[parts[2]] = value;
+      const key = parts[2];
+      p[key] = value;
+      // 직접 손으로 고친 캡션·장소는 표시해 두어 AI가 다시 돌아도 절대 덮쓰지 않는다 (메타만 — blobs 는 건드리지 않음)
+      if (key === 'caption') p.captionEdited = true;
+      else if (key === 'place') p.placeEdited = true;
       markDirtyPhoto(p);
       const loc = findPhotoLocation(p.id);
       if (loc) syncTocDay(loc.dayIndex);
@@ -813,6 +825,7 @@
       ids.push(q.id);
       if ((q.place || '') === value) return;
       q.place = value;
+      q.placeEdited = true; // 직접 적은 장소 — AI가 다시 돌아도 덜쓰지 않는다
       markDirtyPhoto(q); // 메타데이터만 dirty — blobs 저장소는 건드리지 않는다
     });
     psPlace.value = value;
@@ -838,6 +851,7 @@
     const hasGps = p.lat != null && p.lng != null;
     if (psPin) psPin.hidden = hasGps;
     if (psLatLng) psLatLng.value = hasGps ? (p.lat + ', ' + p.lng) : '';
+    if (psPinOpen) psPinOpen.textContent = hasGps ? '📍 위치 바꾸기' : '📍 핀 찍기';
     const day = loc ? state.trip.days[loc.dayIndex] : null;
     psPrev.disabled = !loc || loc.index === 0;
     psNext.disabled = !loc || !day || loc.index === day.photos.length - 1;
@@ -870,7 +884,292 @@
     await saveNow();
     renderBook();
     populatePhotoSheet();
+    if (V.geo) V.geo.schedule([p]); // 장소가 비어 있으면 좌표로 위치 이름을 조용히 채운다
     toast('지도에 핀을 찍었어요 — 목차의 동선 지도에 표시돼요');
+  }
+
+  /* ------------------------------------------------------------------------
+     7-B. 앱 내 지도 핀 찍기 (#pinSheet) — Leaflet + OpenStreetMap (외부 지도 앱 링크 없음)
+     - 검색(Nominatim /search) → 결과를 누르면 지도가 이동하고 핀이 꽂힌다
+     - 지도를 탭하거나 핀을 끌어서 위치를 옮긴다
+     - 핀 자리는 V.geo.reverse 로 위치 이름을 찾아 장소 칸에 미리 채운다 (중국→English · 中文, 그 밖→English · 한글)
+     - 저장은 메타데이터만 (lat·lng·place·*Edited 플래그) — blobs 저장소는 절대 건드리지 않는다
+     ------------------------------------------------------------------------ */
+  const PIN_DEFAULT_VIEW = [31.23, 121.47]; // 지도·GPS 가 아무것도 없을 때의 기본 화면
+  const PIN_TILE_URL = 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
+  const PIN_SEARCH_API = 'https://nominatim.openstreetmap.org/search';
+  const pinState = {
+    map: null, marker: null, latlng: null, photoId: null,
+    touched: false, geoSeq: 0, placeTimer: null, searchSeq: 0, results: []
+  };
+  function pinPhoto() { return pinState.photoId ? state.photos.get(pinState.photoId) : null; }
+  function pinDayIndex(p) {
+    const loc = findPhotoLocation(p.id);
+    if (loc) return loc.dayIndex;
+    if (p.date) return state.trip.days.findIndex(function (d) { return d.date === p.date; });
+    return -1;
+  }
+  /** 같은 날 · GPS 없는 다른 사진들 (이 사진은 제외 · 지금 포함된 사진만) */
+  function sameDayNoGps(p) {
+    const di = pinDayIndex(p);
+    if (di < 0) return [];
+    const day = state.trip.days[di];
+    const out = [];
+    keptPids(day).forEach(function (pid) {
+      if (pid === p.id) return;
+      const q = state.photos.get(pid);
+      if (!q) return;
+      const noGps = q.lat == null || q.lng == null || !isFinite(Number(q.lat)) || !isFinite(Number(q.lng));
+      if (noGps) out.push(q);
+    });
+    return out;
+  }
+  function fmtPinCoords(latlng) {
+    if (!latlng) return '';
+    return Number(latlng.lat).toFixed(5) + ', ' + Number(latlng.lng).toFixed(5);
+  }
+  function updatePinDayButton() {
+    const p = pinPhoto();
+    if (!p || !pinEls.saveDay) return;
+    const n = sameDayNoGps(p).length;
+    if (n > 0) {
+      pinEls.saveDay.hidden = false;
+      pinEls.saveDay.textContent = '같은 날 GPS 없는 ' + n + '장에도 적용';
+      pinEls.saveDay.title = '이 핀의 좌표와 장소 이름을 같은 날 GPS 없는 사진 ' + n + '장에도 함께 넣어요';
+    } else {
+      pinEls.saveDay.hidden = true;
+    }
+  }
+  function pinIcon() {
+    return window.L.divIcon({
+      className: 'pin-marker-wrap',
+      html: '<div class="pin-drop"><span></span></div>',
+      iconSize: [30, 40], iconAnchor: [15, 38]
+    });
+  }
+  function ensurePinMap() {
+    if (!pinEls.mapEl) return null;
+    if (!window.L) {
+      pinEls.mapEl.innerHTML = '<div class="pin-nomap">지도를 불러오지 못했어요 — 좌표를 직접 넣어도 돼요</div>';
+      return null;
+    }
+    if (!pinState.map) {
+      const map = window.L.map(pinEls.mapEl, { zoomControl: true, attributionControl: true, scrollWheelZoom: false, zoomSnap: 0.5, minZoom: 2, worldCopyJump: true });
+      map.attributionControl.setPrefix(false);
+      window.L.tileLayer(PIN_TILE_URL, { maxZoom: 19, attribution: '© OpenStreetMap contributors' }).addTo(map);
+      map.on('click', function (e) { setPin(e.latlng, {}); });
+      pinState.map = map;
+    }
+    try { pinState.map.invalidateSize(); } catch (e) {}
+    return pinState.map;
+  }
+  /** 핀을 꽂거나 옮긴다. opts.place 가 있으면 그 이름을 그대로 쓰고 (검색 결과 · 이미 있던 GPS 위치), 없으면 위치 이름을 조회한다. */
+  function setPin(latlng, opts) {
+    if (!latlng) return;
+    opts = opts || {};
+    const ll = { lat: Math.round(Number(latlng.lat) * 1e6) / 1e6, lng: Math.round(Number(latlng.lng) * 1e6) / 1e6 };
+    pinState.latlng = ll;
+    if (pinState.map) {
+      if (!pinState.marker) {
+        pinState.marker = window.L.marker([ll.lat, ll.lng], { icon: pinIcon(), draggable: true, keyboard: false });
+        pinState.marker.addTo(pinState.map);
+        pinState.marker.on('dragend', function () {
+          const pos = pinState.marker.getLatLng();
+          setPin({ lat: pos.lat, lng: pos.lng }, {});
+        });
+      } else {
+        pinState.marker.setLatLng([ll.lat, ll.lng]);
+      }
+    }
+    if (pinEls.coords) { pinEls.coords.textContent = fmtPinCoords(ll); pinEls.coords.classList.add('has-pin'); }
+    if (pinEls.saveOne) pinEls.saveOne.disabled = false;
+    if (pinEls.saveDay && !pinEls.saveDay.hidden) pinEls.saveDay.disabled = false;
+    if (opts.place !== undefined) {
+      pinState.geoSeq += 1; // 늦게 오는 이전 조회 결과를 버린다
+      clearTimeout(pinState.placeTimer);
+      pinState.touched = !!opts.touched;
+      pinEls.placeInput.value = opts.place || '';
+      pinEls.placeState.textContent = opts.placeState || '';
+    } else {
+      if (!pinState.touched) pinEls.placeInput.value = '';
+      pinEls.placeState.textContent = '위치 이름을 찾는 중…';
+      schedulePinReverse(ll);
+    }
+  }
+  function schedulePinReverse(ll) {
+    pinState.geoSeq += 1;
+    const seq = pinState.geoSeq;
+    clearTimeout(pinState.placeTimer);
+    pinState.placeTimer = setTimeout(function () {
+      const job = (V.geo && V.geo.reverse) ? V.geo.reverse(ll.lat, ll.lng) : Promise.resolve({ ok: false });
+      job.then(function (out) {
+        if (seq !== pinState.geoSeq) return; // 핀이 또 움직였으면 이 응답은 버린다
+        const place = (out && out.ok) ? V.geo.formatPlace(out.data) : '';
+        if (!pinState.touched) pinEls.placeInput.value = place || '';
+        pinEls.placeState.textContent = place
+          ? '핀 자리에서 찾은 이름이에요 — 필요하면 고쳐도 돼요'
+          : '위치 이름을 찾지 못했어요 — 장소 칸에 직접 적어도 돼요';
+      }, function () {
+        if (seq !== pinState.geoSeq) return;
+        pinEls.placeState.textContent = '위치 이름을 찾지 못했어요 — 장소 칸에 직접 적어도 돼요';
+      });
+    }, 380);
+  }
+  function pinSearchMessage(msg) { if (pinEls.searchState) pinEls.searchState.textContent = msg || ''; }
+  async function pinSearch() {
+    const q = String(pinEls.searchInput.value || '').trim();
+    if (!q) { pinSearchMessage('찾을 장소 이름을 먼저 넣어 주세요.'); pinEls.searchInput.focus(); return; }
+    pinState.searchSeq += 1;
+    const seq = pinState.searchSeq;
+    pinEls.results.hidden = true;
+    pinEls.results.innerHTML = '';
+    pinState.results = [];
+    pinEls.searchBtn.disabled = true;
+    pinSearchMessage('장소를 찾고 있어요…');
+    let ctl = null, timer = null;
+    try { ctl = window.AbortController ? new window.AbortController() : null; } catch (e) { ctl = null; }
+    if (ctl) timer = window.setTimeout(function () { try { ctl.abort(); } catch (e) {} }, 8000);
+    try {
+      const url = PIN_SEARCH_API + '?format=jsonv2&q=' + encodeURIComponent(q) +
+        '&limit=5&accept-language=en,ko,zh&addressdetails=1&namedetails=1';
+      const res = await window.fetch(url, { headers: { 'Accept': 'application/json' }, signal: ctl ? ctl.signal : undefined });
+      if (seq !== pinState.searchSeq) return;
+      if (!res.ok) throw new Error('http ' + res.status);
+      const list = await res.json();
+      if (seq !== pinState.searchSeq) return;
+      if (!Array.isArray(list) || !list.length) {
+        pinSearchMessage('검색 결과가 없어요 — 다른 이름으로 찾거나 지도를 직접 눌러 주세요.');
+        return;
+      }
+      pinState.results = list.slice(0, 5);
+      pinSearchMessage('');
+      pinEls.results.innerHTML = pinState.results.map(function (r, i) {
+        const label = V.geo.formatPlace(r) || r.name || r.display_name || '';
+        const sub = (r.display_name && r.display_name !== label) ? r.display_name : '';
+        return '<li><button class="pin-result" type="button" data-pin-result="' + i + '">' +
+          '<span class="pin-result-name">' + esc(label) + '</span>' +
+          (sub ? '<span class="pin-result-sub">' + esc(sub) + '</span>' : '') +
+        '</button></li>';
+      }).join('');
+      pinEls.results.hidden = false;
+    } catch (e) {
+      if (seq !== pinState.searchSeq) return;
+      pinSearchMessage('장소를 찾지 못했어요 — 잠시 후 다시 시도하거나 지도를 직접 눌러 주세요.');
+    } finally {
+      if (timer) window.clearTimeout(timer);
+      if (seq === pinState.searchSeq) pinEls.searchBtn.disabled = false;
+    }
+  }
+  function choosePinResult(i) {
+    const r = (pinState.results || [])[i];
+    if (!r) return;
+    const lat = Number(r.lat), lng = Number(r.lon);
+    if (!isFinite(lat) || !isFinite(lng)) return;
+    const place = V.geo.formatPlace(r) || r.name || '';
+    pinEls.results.hidden = true;
+    pinEls.results.innerHTML = '';
+    pinSearchMessage('');
+    if (pinState.map) pinState.map.setView([lat, lng], 15, { animate: false });
+    // 검색 결과의 이름을 채워 두되 touched=false — 지도를 다시 탭하면 새 자리의 이름으로 다시 찾는다
+    setPin({ lat: lat, lng: lng }, { place: place, touched: false, placeState: place ? '검색한 장소로 핀을 옮겼어요 — 필요하면 고쳐도 돼요' : '' });
+  }
+  function openPinSheet(pid) {
+    const p = state.photos.get(pid); if (!p) return;
+    pinState.photoId = pid;
+    pinState.latlng = null;
+    pinState.touched = false;
+    pinState.geoSeq += 1;
+    pinState.searchSeq += 1;
+    pinState.results = [];
+    clearTimeout(pinState.placeTimer);
+    pinEls.searchInput.value = '';
+    pinEls.results.hidden = true;
+    pinEls.results.innerHTML = '';
+    pinEls.searchBtn.disabled = false;
+    pinSearchMessage('');
+    pinEls.placeState.textContent = '';
+    pinEls.placeInput.value = p.place || '';
+    pinEls.coords.textContent = '핀을 아직 찍지 않았어요';
+    pinEls.coords.classList.remove('has-pin');
+    pinEls.saveOne.disabled = true;
+    pinEls.saveDay.disabled = true;
+    const loc = findPhotoLocation(p.id);
+    const no = state.photoNo.get(p.id);
+    pinEls.sub.textContent = (no ? 'PHOTO ' + pad2(no) : (state.trip.coverPhotoId === p.id ? 'COVER PHOTO' : 'PHOTO')) +
+      (loc ? ' · DAY ' + pad2(loc.dayIndex + 1) + ' · ' + u.dateShort(state.trip.days[loc.dayIndex].date) : (p.date ? ' · ' + u.dateShort(p.date) : ''));
+    updatePinDayButton();
+    pinSheet.hidden = false;
+    const hasGps = p.lat != null && p.lng != null && isFinite(Number(p.lat)) && isFinite(Number(p.lng));
+    requestAnimationFrame(function () {
+      const map = ensurePinMap();
+      if (!map) return;
+      if (pinState.marker) { try { pinState.marker.remove(); } catch (e) {} pinState.marker = null; }
+      let center = PIN_DEFAULT_VIEW, zoom = 4;
+      if (hasGps) { center = [Number(p.lat), Number(p.lng)]; zoom = 14; }
+      else {
+        const di = pinDayIndex(p);
+        const pool = di >= 0
+          ? keptPids(state.trip.days[di]).map(function (id) { return state.photos.get(id); })
+          : tripPhotos(state.trip);
+        const gps = pool.filter(function (q) { return q && q.lat != null && q.lng != null && isFinite(Number(q.lat)) && isFinite(Number(q.lng)); });
+        if (gps.length) {
+          center = [gps.reduce(function (s, q) { return s + Number(q.lat); }, 0) / gps.length,
+                    gps.reduce(function (s, q) { return s + Number(q.lng); }, 0) / gps.length];
+          zoom = di >= 0 ? 12 : 11;
+        }
+      }
+      map.setView(center, zoom, { animate: false });
+      if (hasGps) setPin({ lat: Number(p.lat), lng: Number(p.lng) }, { place: p.place || '', touched: false });
+      setTimeout(function () { if (!pinSheet.hidden && pinState.map) { try { pinState.map.invalidateSize(); } catch (e) {} } }, 140);
+    });
+  }
+  function closePinSheet() {
+    if (pinSheet.hidden) return;
+    pinSheet.hidden = true;
+    clearTimeout(pinState.placeTimer);
+    pinState.geoSeq += 1;
+    pinState.searchSeq += 1;
+    pinState.photoId = null;
+    pinState.latlng = null;
+    if (!photoSheet.hidden && sheetPhotoId) populatePhotoSheet();
+  }
+  async function savePinToPhotos(includeDay) {
+    const p = pinPhoto();
+    const ll = pinState.latlng;
+    if (!p || !ll) { toast('지도를 눌러 핀을 먼저 찍어 주세요'); return 0; }
+    const placeVal = String(pinEls.placeInput.value || '').trim().slice(0, 80);
+    const touchedPlace = pinState.touched;
+    const targets = [p].concat(includeDay ? sameDayNoGps(p) : []);
+    let saved = 0;
+    targets.forEach(function (q, i) {
+      q.lat = ll.lat; q.lng = ll.lng;
+      if (i === 0) {
+        // 이 사진 — 사용자가 지도에서 확인한 장소 이름 (직접 지운 것이 아니면 기존 장소는 그대로 둔다)
+        if (placeVal) { q.place = placeVal; q.placeEdited = true; }
+        else if (touchedPlace) { q.place = ''; q.placeEdited = true; }
+      } else if (placeVal && q.placeEdited !== true) {
+        // 같은 날 GPS 없던 사진 — resolved 장소 이름을 함께 넣는다 (직접 손으로 적어 둔 placeEdited 장소는 보존)
+        q.place = placeVal;
+        q.placeEdited = true;
+      }
+      markDirtyPhoto(q); // 메타데이터만 dirty — blobs 저장소는 절대 건드리지 않는다
+      if (isKeptPhoto(q)) saved += 1;
+    });
+    await saveNow();
+    const ids = targets.map(function (q) { return q.id; });
+    pinSheet.hidden = true;
+    clearTimeout(pinState.placeTimer);
+    pinState.geoSeq += 1;
+    pinState.searchSeq += 1;
+    pinState.photoId = null;
+    pinState.latlng = null;
+    renderBook();
+    if (ids.length) applyPlaceToDom(ids);
+    if (!photoSheet.hidden && sheetPhotoId) populatePhotoSheet();
+    toast(includeDay
+      ? ('같은 날 GPS 없던 ' + saved + '장에 핀과 장소를 저장했어요')
+      : '이 사진에 핀을 저장했어요 — 목차의 동선 지도에 표시돼요');
+    return saved;
   }
   function openPhotoSheet(pid) {
     const p = state.photos.get(pid); if (!p) return;
@@ -952,6 +1251,32 @@
   /* ------------------------------------------------------------------------
      8. 여행 목록 · JSON 내보내기/불러오기
      ------------------------------------------------------------------------ */
+  /** 여행 목록에 보여 줄 진짜 장수 — 열려 있는 여행은 화면의 state.photos 로 바로 세고,
+      다른 여행은 저장해 둔 trip.photoCount(있으면) 또는 그 여행의 photos 메타를 읽어 센다.
+      (state.photos 엔 지금 연 여행의 사진만 있어서, 예전에는 다른 여행이 모두 0장으로 보였다) */
+  async function libraryCount(trip) {
+    if (state.trip && state.trip.id === trip.id) return keptCount(trip);
+    if (typeof trip.photoCount === 'number' && isFinite(trip.photoCount)) return trip.photoCount;
+    let count = null;
+    try {
+      const photos = await db.byTrip(trip.id);
+      if (photos && typeof photos.length === 'number') {
+        const byId = new Map(photos.map(function (p) { return [p.id, p]; }));
+        let n = 0;
+        (trip.days || []).forEach(function (d) {
+          (d.photos || []).forEach(function (pid) { const p = byId.get(pid); if (p && !p.removed) n += 1; });
+        });
+        count = n;
+      }
+    } catch (e) { count = null; }
+    if (count == null) {
+      count = (trip.ai && typeof trip.ai.kept === 'number')
+        ? trip.ai.kept
+        : (trip.days || []).reduce(function (n, d) { return n + ((d.photos && d.photos.length) || 0); }, 0);
+    }
+    trip.photoCount = count;
+    return count;
+  }
   async function renderLibrary() {
     libList.innerHTML = '';
     if (!state.trips.length) {
@@ -959,7 +1284,7 @@
       return;
     }
     for (const t of state.trips) {
-      const count = t.days.reduce(function (n, d) { return n + keptPids(d).length; }, 0);
+      const count = await libraryCount(t);
       const row = document.createElement('div');
       row.className = 'lib-row' + (state.trip && state.trip.id === t.id ? ' active' : '');
       row.innerHTML = '<button class="lib-main" type="button" data-open-trip="' + esc(t.id) + '">' +
@@ -1032,6 +1357,8 @@
         caption: p.caption || '', place: p.place || '', w: p.w, h: p.h, name: p.name || '',
         removed: p.removed || null, manual: p.manual || null, timeFromFile: p.timeFromFile || false
       };
+      if (p.captionEdited) o.captionEdited = true;
+      if (p.placeEdited) o.placeEdited = true;
       if (!p.url && !p.gp) {
         const blob = await V.photo.blobOf(id);
         if (blob) { try { o.dataUrl = await blobToDataURL(blob); } catch (e) {} }
@@ -1067,7 +1394,8 @@
         newPhotos.push({
           id: nid, tripId: newId, url: blob ? null : (p.url || null), date: p.date, takenAt: p.takenAt,
           lat: p.lat, lng: p.lng, caption: p.caption || '', place: p.place || '', w: p.w, h: p.h, name: p.name || '',
-          removed: p.removed || null, manual: p.manual || null, timeFromFile: p.timeFromFile || false
+          removed: p.removed || null, manual: p.manual || null, timeFromFile: p.timeFromFile || false,
+          captionEdited: p.captionEdited === true, placeEdited: p.placeEdited === true
         });
       }
       newTrip.days.forEach(function (d) {
@@ -1076,6 +1404,12 @@
       });
       newTrip.coverPhotoId = newTrip.coverPhotoId ? (idMap.get(newTrip.coverPhotoId) || null) : null;
       if (newTrip.aiJob) delete newTrip.aiJob;
+      const newById = new Map(newPhotos.map(function (p) { return [p.id, p]; }));
+      let keptN = 0;
+      newTrip.days.forEach(function (d) {
+        d.photos.forEach(function (pid) { const np = newById.get(pid); if (np && !np.removed) keptN += 1; });
+      });
+      newTrip.photoCount = keptN;
       if (!newTrip.days.some(function (d) { return d.photos.length; }) && !newTrip.coverPhotoId) throw new Error('no photos');
       await db.put('trips', newTrip);
       if (newBlobs.length) await db.putMany('blobs', newBlobs);
@@ -1220,7 +1554,7 @@
       const anyGps = photos.some(function (p) { return p.lat != null && p.lng != null; });
       const showGp = gpCount > 0 && !anyGps;
       mgEls.gpNote.hidden = !showGp;
-      if (showGp) mgEls.gpNote.innerHTML = '📍 구글 포토에서 불러온 사진에는 <b>촬영 위치(GPS)</b>가 함께 오지 않아요 — 사진을 눌러 <b>장소</b>를 적으면 캡션·목차에 그대로 들어가고, 사진 편집 시트의 <b>지도 핀</b>(위도, 경도)에 좌표를 넣으면 동선 지도에 핀으로 찍혀요.';
+      if (showGp) mgEls.gpNote.innerHTML = '📍 구글 포토에서 불러온 사진에는 <b>촬영 위치(GPS)</b>가 함께 오지 않아요 — 사진을 눌러 <b>장소</b>를 적거나, 사진 편집 시트의 <b>📍 핀 찍기</b>로 앱 안 지도에 핀을 꽂으면 동선 지도에 표시돼요.';
     }
 
     const list = state.mgTab === 'out' ? out : kept;
@@ -1574,8 +1908,24 @@
     // photo sheet
     photoSheet.addEventListener('click', function (e) { if (e.target === photoSheet) closePhotoSheet(); });
     photoSheet.querySelectorAll('[data-close]').forEach(function (b) { b.addEventListener('click', function () { closePhotoSheet(); }); });
-    psPlace.addEventListener('input', function () { const p = state.photos.get(sheetPhotoId); if (!p) return; p.place = psPlace.value; markDirtyPhoto(p); const loc = findPhotoLocation(p.id); if (loc) syncTocDay(loc.dayIndex); scheduleSave(); });
-    psCaption.addEventListener('input', function () { const p = state.photos.get(sheetPhotoId); if (!p) return; p.caption = psCaption.value; markDirtyPhoto(p); scheduleSave(); });
+    psPlace.addEventListener('input', function () { const p = state.photos.get(sheetPhotoId); if (!p) return; p.place = psPlace.value; p.placeEdited = true; markDirtyPhoto(p); const loc = findPhotoLocation(p.id); if (loc) syncTocDay(loc.dayIndex); scheduleSave(); });
+    psCaption.addEventListener('input', function () { const p = state.photos.get(sheetPhotoId); if (!p) return; p.caption = psCaption.value; p.captionEdited = true; markDirtyPhoto(p); scheduleSave(); });
+    if (psPinOpen) psPinOpen.addEventListener('click', function () { if (sheetPhotoId) openPinSheet(sheetPhotoId); });
+
+    // 지도 핀 찍기 시트 (앱 내 Leaflet)
+    pinSheet.addEventListener('click', function (e) {
+      if (e.target === pinSheet || e.target.closest('[data-close]')) { closePinSheet(); return; }
+      const res = e.target.closest('[data-pin-result]');
+      if (res) { choosePinResult(Number(res.dataset.pinResult)); return; }
+      if (e.target.closest('#pinSearchBtn')) { pinSearch(); return; }
+      if (e.target.closest('#pinSaveOne')) { savePinToPhotos(false); return; }
+      if (e.target.closest('#pinSaveDay')) { savePinToPhotos(true); return; }
+    });
+    pinEls.searchInput.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); pinSearch(); } });
+    pinEls.placeInput.addEventListener('input', function () {
+      pinState.touched = true;
+      if (pinEls.placeState) pinEls.placeState.textContent = '';
+    });
     psDate.addEventListener('change', function () { const p = state.photos.get(sheetPhotoId); if (!p) return; changePhotoDate(p, psDate.value); });
     if (psPinApply) psPinApply.addEventListener('click', applyPhotoPin);
     if (psLatLng) psLatLng.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); applyPhotoPin(); } });
@@ -1659,6 +2009,7 @@
     // keyboard
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape') {
+        if (!pinSheet.hidden) { closePinSheet(); return; }
         if (!uploadSheet.hidden) { closeUploadSheet(); return; }
         if (!manageSheet.hidden) { closeManageSheet(); return; }
         if (!photoSheet.hidden) { closePhotoSheet(); return; }
@@ -1670,7 +2021,7 @@
       const ae = document.activeElement;
       const editing = ae && (ae.isContentEditable || ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT');
       if (editing) return;
-      if (!photoSheet.hidden || !librarySheet.hidden || !manageSheet.hidden || !uploadSheet.hidden) return;
+      if (!pinSheet.hidden || !photoSheet.hidden || !librarySheet.hidden || !manageSheet.hidden || !uploadSheet.hidden) return;
       if (e.key === 'ArrowRight') { e.preventDefault(); next(); }
       else if (e.key === 'ArrowLeft') { e.preventDefault(); prev(); }
     });
@@ -1756,6 +2107,7 @@
   V.state = state;
   V.tripPhotos = tripPhotos;
   V.keptPids = keptPids;
+  V.keptCount = keptCount;
   V.isKeptPhoto = isKeptPhoto;
   V.sortDayPhotos = sortDayPhotos;
   V.markDirtyPhoto = markDirtyPhoto;
@@ -1810,6 +2162,8 @@
       isKeptPhoto: isKeptPhoto, keptPids: keptPids, tripPhotos: tripPhotos,
       mgSetOut: mgSetOut, mgSetKeep: mgSetKeep, mgSetCover: mgSetCover, parseLatLng: parseLatLng,
       placeGroup: placeGroup, applyPlaceToGroup: applyPlaceToGroup, openPhotoSheet: openPhotoSheet, closePhotoSheet: closePhotoSheet,
+      openPinSheet: openPinSheet, closePinSheet: closePinSheet, savePinToPhotos: savePinToPhotos, sameDayNoGps: sameDayNoGps,
+      pinState: pinState, libraryCount: libraryCount,
       printSig: printSig
     };
   }

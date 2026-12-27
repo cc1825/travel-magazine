@@ -457,6 +457,7 @@
   async function importAlbum(images, title, total, linkUrl) {
     const state = V.state;
     const mode = state.uploadMode || 'append';
+    const beforeKept = (mode === 'new') ? 0 : (V.keptCount ? V.keptCount(state.trip) : 0);
     V.closeUploadSheet();
     V.busy(true, '구글 포토 앨범 정리 중…', 0.02);
     await u.nextFrame();
@@ -488,6 +489,7 @@
       trip.coverPhotoId = land ? land.id : (records[0] ? records[0].id : null);
     }
     if (trip.periodAuto) trip.period = u.computePeriod(trip.days);
+    trip.photoCount = beforeKept + picked.length;
     trip.updatedAt = Date.now();
     try {
       await V.db.putMany('photos', records);
@@ -693,6 +695,7 @@
         batch.forEach(function (p) {
           if (!p || p.lat == null || p.lng == null) return;
           if (!isFinite(Number(p.lat)) || !isFinite(Number(p.lng))) return;
+          if (p.placeEdited === true) return;          // 직접 고친 장소는 절대 덮지 않는다
           if (String(p.place || '').trim()) return;   // 이미 채워졌거나 직접 적은 장소는 절대 덮지 않는다
           if (!geoIsCurrent(p)) return;               // 다른 여행으로 넘어간 사진은 건너뛴다
           const key = geoCellKey(p.lat, p.lng);
@@ -710,6 +713,7 @@
           if (!place) continue;
           const got = [];
           cell.photos.forEach(function (p) {
+            if (p.placeEdited === true) return;
             if (String(p.place || '').trim()) return;
             if (!geoIsCurrent(p)) return;
             p.place = place;
@@ -982,6 +986,8 @@
     });
     if (!trip.coverPhotoId) trip.coverPhotoId = firstLandscapeId || addedIds[0];
     if (trip.periodAuto) trip.period = u.computePeriod(trip.days);
+    // 여행 목록(내 여행들)에 바로 진짜 장수가 보이도록 저장해 둔다 (기존 포함 장수 + 새로 담은 장수)
+    trip.photoCount = (V.keptCount ? V.keptCount(trip) : 0) + addedIds.length;
     trip.updatedAt = Date.now();
     V.setBusy('매거진을 엮는 중…', 0.96);
     await u.nextFrame();

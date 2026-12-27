@@ -560,6 +560,95 @@ figure.photo.flash::after { content: ""; position: absolute; inset: 0; border: 2
 .ps-pin-row input { flex: 1; min-width: 0; }
 .ps-pin-row .chip-btn { flex: none; white-space: nowrap; }
 
+/* photo sheet — GPS 상태 옆의 앱 내 지도 핀 찍기 버튼 */
+.ps-gps-wrap { display: inline-flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px 8px; min-width: 0; }
+.ps-pin-open {
+  flex: none; height: 26px; padding: 0 10px; border-radius: 999px; border: 1px solid rgba(191, 91, 58, .42);
+  background: #fffdfa; color: var(--terra-deep); font-size: 10.5px; font-weight: 700; letter-spacing: .02em;
+  cursor: pointer; white-space: nowrap; transition: all .18s ease;
+}
+.ps-pin-open:hover { background: var(--terra); border-color: var(--terra); color: #fff8ee; }
+
+/* ---------- 지도 핀 찍기 시트 (#pinSheet · 앱 내 Leaflet) ---------- */
+.pin-sheet {
+  width: min(620px, 100%); max-height: 92dvh; overflow-y: auto;
+  padding: 24px 24px 20px; display: flex; flex-direction: column; gap: 9px;
+}
+.pin-head { padding-right: 42px; }
+.pin-title { margin: 6px 0 4px; font-weight: 600; font-size: 32px; line-height: 1.02; letter-spacing: -.006em; }
+.pin-sub { margin: 0; font-size: 10px; font-weight: 700; letter-spacing: .2em; color: var(--muted); text-transform: uppercase; }
+.pin-search-row { display: flex; align-items: center; gap: 8px; }
+.pin-search-row input {
+  flex: 1; min-width: 0; height: 42px; padding: 0 12px; border: 1px solid var(--line); border-radius: 6px; background: #fff;
+  color: var(--ink); font-family: var(--sans); font-size: 14px;
+}
+.pin-search-row input:focus { outline: none; border-color: var(--terra); box-shadow: 0 0 0 3px rgba(191, 91, 58, .12); }
+.pin-search-row .chip-btn { flex: none; height: 42px; padding: 0 16px; border-radius: 6px; font-weight: 600; }
+.pin-search-state { margin: 0; font-size: 11px; line-height: 1.5; color: var(--muted); }
+.pin-search-state:empty { display: none; }
+.pin-results {
+  list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 6px;
+  background: #fffdfa; max-height: 186px; overflow-y: auto;
+}
+.pin-result {
+  width: 100%; display: flex; flex-direction: column; gap: 2px; align-items: flex-start; text-align: left;
+  padding: 9px 12px; background: none; border: 0; border-bottom: 1px solid var(--line-soft); cursor: pointer;
+}
+.pin-results li:last-child .pin-result { border-bottom: 0; }
+.pin-result:hover { background: var(--paper-warm); }
+.pin-result-name { font-size: 13.5px; font-weight: 600; color: var(--ink); letter-spacing: -.005em; }
+.pin-result-sub { font-size: 10.5px; line-height: 1.4; color: var(--muted); }
+.pin-map-wrap { position: relative; z-index: 0; }
+.pin-map {
+  width: 100%; height: 268px; border: 1px solid var(--line); border-radius: 6px; background: #ebe5da;
+  overflow: hidden; position: relative; z-index: 0;
+}
+.pin-nomap {
+  height: 100%; display: flex; align-items: center; justify-content: center; text-align: center; padding: 12px;
+  font-size: 12px; line-height: 1.5; color: var(--muted);
+}
+.pin-hint { margin: 0; font-size: 10.5px; line-height: 1.5; color: var(--muted); }
+.pin-readout { display: flex; flex-direction: column; gap: 7px; padding-top: 10px; border-top: 1px solid var(--line-soft); }
+.pin-coords-row { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.pin-label { flex: none; font-size: 8.5px; font-weight: 700; letter-spacing: .24em; color: var(--muted); }
+.pin-coords {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12.5px; font-variant-numeric: tabular-nums;
+  color: var(--muted); text-align: right;
+}
+.pin-coords.has-pin { color: var(--ink); font-weight: 600; }
+.pin-place-field input { font-size: 16px; }
+.pin-place-state { margin: -2px 0 0; font-size: 10.5px; line-height: 1.5; color: var(--muted); }
+.pin-place-state:empty { display: none; }
+.pin-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 3px; }
+.pin-save {
+  flex: 1 1 auto; min-height: 44px; padding: 0 16px; border-radius: 6px; border: 1px solid var(--line);
+  background: #fff; color: var(--ink); font-size: 13.5px; font-weight: 600; letter-spacing: .01em; cursor: pointer;
+  white-space: nowrap; transition: all .18s ease;
+}
+.pin-save:hover:not(:disabled) { border-color: var(--ink); background: var(--ink); color: var(--cream); }
+.pin-save.primary { background: var(--ink); border-color: var(--ink); color: var(--cream); }
+.pin-save.primary:hover:not(:disabled) { background: var(--terra-deep); border-color: var(--terra-deep); }
+.pin-save:disabled { opacity: .35; cursor: default; }
+/* 지도 위 핀 마커 */
+.pin-marker-wrap { background: none; border: 0; }
+.pin-drop { position: relative; width: 30px; height: 40px; }
+.pin-drop::before {
+  content: ""; position: absolute; left: 50%; top: 1px; width: 28px; height: 28px; margin-left: -14px;
+  background: var(--terra); border: 2px solid #fff8ee; border-radius: 50% 50% 50% 0; transform: rotate(-45deg);
+  box-shadow: 0 7px 14px -5px rgba(70, 35, 12, .6);
+}
+.pin-drop span {
+  position: absolute; left: 50%; top: 10px; width: 8px; height: 8px; margin-left: -4px; border-radius: 50%;
+  background: #fff8ee;
+}
+@media (max-width: 899px) {
+  .pin-sheet { padding: 20px 16px calc(16px + env(safe-area-inset-bottom)); max-height: 94dvh; }
+  .pin-title { font-size: 26px; }
+  .pin-search-row input, .pin-place-field input { font-size: 16px; } /* iOS Safari: 16px 미만 입력칸은 focus 시 화면이 확대된다 */
+  .pin-map { height: 232px; }
+  .pin-save { font-size: 13px; padding: 0 12px; }
+}
+
 
 /* ---------- manage sheet (사진 관리) ---------- */
 .manage-sheet { width: min(860px, 100%); max-height: 92dvh; display: flex; flex-direction: column; padding: 26px 24px 16px; overflow: hidden; }

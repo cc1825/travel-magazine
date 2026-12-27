@@ -1,5 +1,5 @@
-/* Voyage · 여행 매거진 — offline app-shell cache (v13: 원본 Blob 을 immutable blobs 저장소로 분리 · objectURL 자동 복구 · PDF/인쇄 회귀 수정(iOS Safari 호환 표 펼침면·vw 비례 스케일·beforeprint 제거) · 사진 편집 시트 정리(같은 곳 N장 일괄 적용)) */
-const CACHE = 'voyage-shell-v13';
+/* Voyage · 여행 매거진 — offline app-shell cache (v14: 내 여행들 진짜 장수 표시 · 직접 수정한 캡션·장소 AI 덮쓰기 방지 · 앱 안 지도 핀 찍기(#pinSheet · 검색·탭·같은 날 GPS 없는 사진 일괄 적용)) */
+const CACHE = 'voyage-shell-v14';
 const SHELL = [
   './',
   './index.html',
