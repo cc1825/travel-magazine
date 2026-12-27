@@ -1,5 +1,5 @@
-/* Voyage · 여행 매거진 — offline app-shell cache (v11: 상단 바 중복 '‹ 목록' 버튼 제거 — 로고 버튼만 남김) */
-const CACHE = 'voyage-shell-v11';
+/* Voyage · 여행 매거진 — offline app-shell cache (v12: AI 중복 안전장치 · blob 보호 · 이미지 폴백, 살리기 무한루프 수정, GPS 위치명, PDF 동기 인쇄, 사진 관리 칩 · 업로드 모드 분리, 홈 시트 리디자인) */
+const CACHE = 'voyage-shell-v12';
 const SHELL = [
   './',
   './index.html',

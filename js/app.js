@@ -59,7 +59,7 @@
   const book = $('#book');
   const dots = $('#dots'), pageNow = $('#pageNow'), pageTotal = $('#pageTotal'), topChapter = $('#topChapter');
   const btnPrev = $('#btnPrev'), btnNext = $('#btnNext'), btnPrevSide = $('#btnPrevSide'), btnNextSide = $('#btnNextSide');
-  const btnAddPhotos = $('#btnAddPhotos'), btnPrint = $('#btnPrint'), btnLibrary = $('#btnLibrary');
+  const btnManage = $('#btnManage'), btnPrint = $('#btnPrint'), btnLibrary = $('#btnLibrary');
   const photoSheet = $('#photoSheet'), librarySheet = $('#librarySheet'), uploadSheet = $('#uploadSheet'), manageSheet = $('#manageSheet');
   const psImg = $('#psImg'), psIndex = $('#psIndex'), psGps = $('#psGps');
   const psPlace = $('#psPlace'), psCaption = $('#psCaption'), psDate = $('#psDate');
@@ -76,11 +76,12 @@
     gpNote: $('#mgGpNote')
   };
   const mqDesktop = window.matchMedia('(min-width: 900px)');
+  const upEls = { kicker: $('#upKicker'), title: $('#upTitle'), context: $('#upContext') };
 
   const state = {
     trips: [], trip: null, photos: new Map(), views: [], photoNo: new Map(), photoNav: new Map(),
     view: 0, side: 0, mode: 'mobile', map: null, mapEl: null, markerLayer: null,
-    uploadMode: 'add', mgTab: 'keep'
+    uploadMode: 'append', mgTab: 'keep'
   };
   const dirtyPhotos = new Set();
   let saveTimer = null, sheetPhotoId = null, libUrls = [];
@@ -102,12 +103,22 @@
     const ids = Array.from(dirtyPhotos);
     const dirty = [];
     for (const id of ids) { const p = state.photos.get(id); if (p) dirty.push(p); }
+    // blob 보호 — state 에 blob 이 비어 있는 로컬 사진은 저장소에 있던 원본 blob 을 되살려 저장한다
+    // (blob 없는 레코드로 덮어쓰면 앱을 다시 열었을 때 사진이 깨진다)
+    for (const p of dirty) {
+      if (p.blob || p.url) continue;
+      try {
+        const old = await db.get('photos', p.id);
+        if (old && old.blob) p.blob = old.blob;
+      } catch (e) {}
+    }
     try {
       await db.put('trips', copy);
       if (dirty.length) await db.putMany('photos', dirty);
       ids.forEach(function (id) { dirtyPhotos.delete(id); });
       const ix = state.trips.findIndex(function (t) { return t.id === copy.id; });
       if (ix >= 0) state.trips[ix] = copy; else state.trips.push(copy);
+      schedulePrintBuild();
       return { ok: true };
     } catch (e) { console.warn('[save] failed', e); return { ok: false, error: e }; }
   }
@@ -210,10 +221,12 @@
       await saveNow();
       if (!manageSheet.hidden) renderManageSheet();
     }
+    // GPS 가 있고 장소가 비어 있는 사진은 위치 이름을 조용히 채운다 (직접 적은 장소는 그대로)
+    if (V.geo) V.geo.schedule(tripPhotos(trip));
   }
   function updateHeader() {
     if (!state.trip) return;
-    btnAddPhotos.title = state.trip.isSample ? '사진을 올려 새 여행 매거진을 시작해요' : '현재 여행에 사진을 더해요';
+    btnManage.title = '사진 관리 · 빼기 · 표지 · 사진 추가';
   }
 
   /* ------------------------------------------------------------------------
@@ -458,6 +471,7 @@
     book.innerHTML = state.views.map(function (v, i) { return viewHTML(v, i); }).join('');
     updateHeader();
     applyNavigation(null);
+    schedulePrintBuild();
   }
 
   /* ------------------------------------------------------------------------
@@ -924,7 +938,7 @@
   async function renderLibrary() {
     libList.innerHTML = '';
     if (!state.trips.length) {
-      libList.innerHTML = '<div class="lib-empty"><b>아직 저장된 여행이 없어요.</b><span>아래 <i>＋ 사진 올리고 새 여행 시작</i> 버튼으로 첫 여행을 만들어 보세요.</span></div>';
+      libList.innerHTML = '<div class="lib-empty"><b>아직 저장된 여행이 없어요.</b><span>위 <i>새 여행 시작</i> 버튼으로 첫 여행을 만들어 보세요.</span></div>';
       return;
     }
     for (const t of state.trips) {
@@ -941,7 +955,8 @@
       const slot = row.querySelector('.lib-thumb');
       if (p && slot) {
         let src = '';
-        if (p.url) src = p.url;
+        if (p.gp) src = V.photo.thumb(p);
+        else if (p.url) src = p.url;
         else if (p.blob) { src = URL.createObjectURL(p.blob); libUrls.push(src); }
         if (src) {
           const img = document.createElement('img');
@@ -1069,8 +1084,31 @@
   };
   V.aiUI = aiUI;
 
+  /* ---------- #uploadSheet — 모드는 하나, 진입한 곳에 따라 문구·동작만 가른다 ----------
+     mode 'new'    : 홈(내 여행들) → 새 여행 시작 → 새 저널 생성
+     mode 'append' : 사진 관리·FIN → + 사진 추가 → 지금 여행에 더하기 */
+  function paintUploadSheet() {
+    if (!upEls.kicker || !upEls.title) return;
+    const mode = state.uploadMode === 'new' ? 'new' : 'append';
+    const trip = state.trip;
+    if (mode === 'new') {
+      upEls.kicker.textContent = 'NEW JOURNEY';
+      upEls.title.textContent = '새 여행 만들기';
+      if (upEls.context) { upEls.context.textContent = ''; upEls.context.hidden = true; }
+    } else {
+      upEls.kicker.textContent = 'ADD PHOTOS';
+      upEls.title.textContent = '이 여행에 사진 추가';
+      if (upEls.context) {
+        const title = (trip && trip.title) ? trip.title : '이 여행';
+        const n = trip ? keptCount(trip) : 0;
+        upEls.context.textContent = title + ' · ' + n + '장 있는 여행에 더해져요';
+        upEls.context.hidden = false;
+      }
+    }
+  }
   function openUploadSheet(mode) {
-    if (mode) state.uploadMode = mode;
+    state.uploadMode = mode === 'new' ? 'new' : 'append';
+    paintUploadSheet();
     uploadSheet.hidden = false;
     V.gp.syncConfig();
   }
@@ -1255,7 +1293,16 @@
   function printSig() {
     if (!state.trip) return '';
     const t = state.trip;
-    return [t.id, t.updatedAt || 0, state.photos.size, t.days.map(function (d) { return keptPids(d).length; }).join('.')].join(':');
+    // 인쇄 내용에 영향을 주는 값을 모두 서명에 넣는다 — 제목을 바꿔 저장되기 전에 바로 인쇄해도 미리 만든 인쇄물이 낡지 않는다
+    const bits = [t.id, t.title || '', t.subtitle || '', displayPeriod(t), t.city || '', t.intro || '', t.kicker || '', t.coverPhotoId || '', String(t.updatedAt || 0)];
+    (t.days || []).forEach(function (d) {
+      bits.push(d.date + '|' + (d.title || '') + '|' + (d.note || ''));
+      keptPids(d).forEach(function (pid) {
+        const p = state.photos.get(pid);
+        if (p) bits.push(pid + '|' + (p.place || '') + '|' + (p.caption || ''));
+      });
+    });
+    return bits.join('\u0001');
   }
   function buildPrint() {
     if (!state.trip) return;
@@ -1361,28 +1408,33 @@
     printRoot.innerHTML = parts.join('');
     printRoot.dataset.sig = printSig();
   }
-  function waitPrintImages() {
-    const imgs = Array.from(printRoot.querySelectorAll('img'));
-    const decodeOne = function (img) {
-      return new Promise(function (resolve) {
-        let done = false;
-        const fin = function () { if (!done) { done = true; resolve(); } };
-        const afterLoad = function () {
-          if (img.decode) img.decode().then(fin).catch(fin); else fin();
-        };
-        if (img.complete && img.naturalWidth > 0) { afterLoad(); return; }
-        img.addEventListener('load', afterLoad, { once: true });
-        img.addEventListener('error', fin, { once: true });
-        setTimeout(fin, 8000);
-      });
-    };
-    return Promise.all(imgs.map(decodeOne)).then(function () {
-      return new Promise(function (r) { requestAnimationFrame(function () { requestAnimationFrame(r); }); });
+  /* 인쇄용 이미지를 미리 디코드해 둔다 — 탭하는 순간 동기로 window.print() 를 불러도 그림이 바로 뜨게 */
+  function decodePrintImages() {
+    Array.from(printRoot.querySelectorAll('img')).forEach(function (img) {
+      if (img.decode) { try { img.decode().catch(function () {}); } catch (e) {} }
     });
   }
-  async function printBook() {
-    buildPrint();
-    await waitPrintImages();
+  let printBuildTimer = null;
+  /** 화면·내용이 바뀔 때마다 인쇄용 DOM 을 미리 만들어 둔다 (탭할 때 기다리지 않게) */
+  function schedulePrintBuild() {
+    if (printBuildTimer) clearTimeout(printBuildTimer);
+    printBuildTimer = setTimeout(function () {
+      printBuildTimer = null;
+      if (!state.trip || document.hidden) return;
+      if (printRoot.firstChild && printRoot.dataset.sig === printSig()) return;
+      buildPrint();
+      decodePrintImages();
+    }, 500);
+  }
+  /**
+   * PDF 저장 · 인쇄
+   * iOS Safari 는 탭(user gesture) 안에서 바로 부른 window.print() 만 열어 준다.
+   * await 뒤에 부르면(예전 코드: await waitPrintImages()) 인쇄창이 아예 안 뜬다.
+   * 그래서 인쇄용 DOM 은 미리 만들어 두고, 여기서는 동기로 window.print() 만 부른다.
+   */
+  function printBook() {
+    if (!state.trip) return;
+    if (!printRoot.firstChild || printRoot.dataset.sig !== printSig()) buildPrint();
     window.print();
   }
 
@@ -1428,7 +1480,7 @@
       setStep(target, target < currentStep() ? 'prev' : 'next');
     });
     btnPrint.addEventListener('click', printBook);
-    btnAddPhotos.addEventListener('click', function () { openUploadSheet(state.trip && state.trip.isSample ? 'new' : 'add'); });
+    btnManage.addEventListener('click', openManageSheet);
     V.upload.bind();
 
     // book delegated
@@ -1441,7 +1493,7 @@
         if (act === 'photo') { const fig = cta.closest('[data-photo-id]'); if (fig) openPhotoSheet(fig.dataset.photoId); return; }
         if (act === 'manage-photos') { openManageSheet(); return; }
         if (act === 'new-trip') { openUploadSheet('new'); return; }
-        if (act === 'add-photos') { openUploadSheet('add'); return; }
+        if (act === 'add-photos') { openUploadSheet('append'); return; }
         if (act === 'print-book') { printBook(); return; }
         if (act === 'library') { openLibrary(); return; }
       }
@@ -1523,7 +1575,7 @@
       if (keepBtn) { mgSetKeep(keepBtn.dataset.mgKeep); return; }
       const covBtn = e.target.closest('[data-mg-cover]');
       if (covBtn) { mgSetCover(covBtn.dataset.mgCover); return; }
-      if (e.target.closest('#mgAdd')) { closeManageSheet(); openUploadSheet('add'); return; }
+      if (e.target.closest('#mgAdd')) { closeManageSheet(); openUploadSheet('append'); return; }
       if (e.target.closest('#mgDone')) { closeManageSheet(); return; }
       if (e.target.closest('#aiRun')) { V.ai.startOrResume(); return; }
       if (e.target.closest('#aiKeyOpen')) {
@@ -1558,13 +1610,12 @@
       }
     });
     $('#libNew').addEventListener('click', function () { closeLibrary(); openUploadSheet('new'); });
-    $('#libCuration').addEventListener('click', function () { closeLibrary(); openManageSheet(); });
     $('#libExport').addEventListener('click', exportCurrentTrip);
     $('#libImport').addEventListener('click', function () { jsonInput.value = ''; jsonInput.click(); });
 
     fileInput.addEventListener('change', function () {
       const files = fileInput.files;
-      if (files && files.length) V.upload.handleFiles(files, state.uploadMode || 'add');
+      if (files && files.length) V.upload.handleFiles(files, state.uploadMode || 'append');
     });
     jsonInput.addEventListener('change', function () {
       const f = jsonInput.files && jsonInput.files[0];
@@ -1580,7 +1631,7 @@
       if (!hasFiles(e)) return;
       e.preventDefault(); dragDepth = 0; dropOverlay.hidden = true;
       const files = e.dataTransfer.files;
-      if (files && files.length) V.upload.handleFiles(files, (state.trip && state.trip.isSample) ? 'new' : 'add');
+      if (files && files.length) V.upload.handleFiles(files, 'append');
     });
     document.addEventListener('dragstart', function (e) { if (e.target && e.target.closest && e.target.closest('img')) e.preventDefault(); });
 
@@ -1630,19 +1681,43 @@
     else window.addEventListener('load', boot);
   }
 
-  // 구글 포토 원본 직통 주소가 막히면(429 등) Worker 썸네일(w800)로 한 번만 바꿔 표시
+  // 이미지가 깨지면 한 번만 다시 붙인다 (무한 반복 없음)
+  //  - 구글 포토 직통(lh3) 주소가 막히면(429 등) Worker /thumb 같은 폭으로
+  //  - 로컬 사진의 blob URL 이 만료·해제됐으면 p.blob 으로 objectURL 을 새로
   document.addEventListener('error', function (e) {
     const img = e.target;
-    if (!img || img.tagName !== 'IMG' || img.dataset.gpFallback) return;
+    if (!img || img.tagName !== 'IMG') return;
     const s = img.getAttribute('src') || '';
+    if (!s || /^data:/.test(s)) return;
     let photo = null;
-    state.photos.forEach(function (p) { if (!photo && p.gp && (p.url === s || p.thumbUrl === s)) photo = p; });
+    state.photos.forEach(function (p) { if (!photo && V.photo.isSrcFor(p, s)) photo = p; });
     if (!photo) return;
-    const fallback = V.gp.thumbUrl(photo, 800);
-    if (!fallback || fallback === s) return;
-    img.dataset.gpFallback = '1';
-    img.src = fallback;
+    if (photo.gp && !img.dataset.gpFallback) {
+      const m = /=w(\d+)/.exec(s);
+      const want = m ? Math.max(120, Math.min(800, Number(m[1]))) : 800;
+      const fallback = V.gp.thumbUrl(photo, want);
+      if (fallback && fallback !== s) { img.dataset.gpFallback = '1'; img.src = fallback; return; }
+    }
+    if (photo.blob && !img.dataset.blobRetry) {
+      const fresh = V.photo.refreshUrl(photo);
+      if (fresh && fresh !== s) { img.dataset.blobRetry = '1'; img.src = fresh; }
+    }
   }, true);
+
+  /** GPS 위치 이름이 채워졌을 때 장소 칸·목차 장소줄을 다시 그린다 (편집 중인 칸은 건드리지 않는다) */
+  function applyPlaceToDom(photoIds) {
+    if (!photoIds || !photoIds.length || !state.trip) return;
+    const days = new Set();
+    photoIds.forEach(function (pid) {
+      const p = state.photos.get(pid); if (!p) return;
+      const el = book.querySelector('[data-edit="photo.' + pid + '.place"]');
+      if (el && document.activeElement !== el) el.textContent = p.place || '';
+      const loc = findPhotoLocation(pid);
+      if (loc) days.add(loc.dayIndex);
+    });
+    days.forEach(function (di) { syncTocDay(di); });
+    schedulePrintBuild();
+  }
 
   /* ---------- upload / ai 모듈이 쓰는 공용 손 ---------- */
   V.state = state;
@@ -1665,6 +1740,8 @@
   V.openManageSheet = openManageSheet;
   V.closeManageSheet = closeManageSheet;
   V.renderManageSheet = renderManageSheet;
+  V.applyPlaceToDom = applyPlaceToDom;
+  V.buildPrint = buildPrint;
 
   async function init() {
     state.mode = mqDesktop.matches ? 'desktop' : 'mobile';
@@ -1691,10 +1768,12 @@
     if (chosen) await loadTrip(chosen.id);
     registerSW();
     window.__voyage = {
-      state: state, V: V, ai: V.ai, gp: V.gp, db: V.db,
+      state: state, V: V, ai: V.ai, gp: V.gp, db: V.db, geo: V.geo, photo: V.photo,
       handleFiles: V.upload.handleFiles, uploadProbe: V.upload.probe,
       openManageSheet: openManageSheet, closeManageSheet: closeManageSheet, renderManageSheet: renderManageSheet,
-      openUploadSheet: openUploadSheet, buildPrint: buildPrint, applyNavigation: applyNavigation,
+      openUploadSheet: openUploadSheet, paintUploadSheet: paintUploadSheet, closeUploadSheet: closeUploadSheet,
+      openLibrary: openLibrary, closeLibrary: closeLibrary, renderLibrary: renderLibrary,
+      printBook: printBook, buildPrint: buildPrint, applyNavigation: applyNavigation,
       isKeptPhoto: isKeptPhoto, keptPids: keptPids, tripPhotos: tripPhotos,
       mgSetOut: mgSetOut, mgSetKeep: mgSetKeep, mgSetCover: mgSetCover, parseLatLng: parseLatLng
     };

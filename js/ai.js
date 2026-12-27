@@ -262,16 +262,20 @@
       '{"id":"p-xxxxxxx","takenAt":"...","gps":"lat,lng","place":"..."}',
       'Your job for THIS batch:',
       '1) "duplicates": find duplicate / burst shots — two or more frames of the same moment, same pose or near-identical composition taken seconds apart. Keep the single best frame and list ONLY the other ids in "duplicates".',
+      '   Duplicates are ONLY frames from the same burst sequence (a few seconds apart). Different scenes, different times of day or different places are NOT duplicates. Usually only a few photos in a batch are duplicates — never list more than half of this batch in "duplicates"; if unsure, keep the photo.',
       '   Excluding duplicate / consecutive-shooting frames is the ONLY kind of exclusion. Every photo that is not a duplicate or burst shot stays in the magazine. If there are no duplicates, return an empty array [].',
       '2) "captions": one short warm Korean caption (no emoji, <= 45 characters) for EVERY photo in this batch that is NOT in "duplicates". Every kept id must have a caption.',
       '3) "dayTitles": one short poetic Korean title for EVERY date (YYYY-MM-DD) that appears in this batch.',
       '   "dayNotes": for EVERY such date, an editor’s note of 2-3 warm, evocative Korean sentences about that day’s mood and flow (<= 160 characters, no emoji, no quotes). It is printed at the top of that day’s EDITOR’S NOTE page.',
-      '4) Whole-trip "title" (2-4 words, English or Korean, evocative, no quotes), "subtitle" (one short evocative Korean line), and "cover" — one plain id from this batch’s non-duplicate photos (a wide landscape with calm space for a title).',
+      '4) "places": some photos have a "gps" line but no "place". For each of those ids, name the landmark / neighbourhood / city where it was taken, from the coordinates and the photos around it.',
+      '   If the coordinates are in mainland China (country code CN) use "English name · 中文 name" (for example "The Bund · 外滩"); for any other country use "English name · 한글 name" (for example "Gyeongbokgung · 경복궁"). If both names are the same write one name only. Use a short well-known name (never a full postal street address). Omit ids that already have a "place" and ids without "gps".',
+      '5) Whole-trip "title" (2-4 words, English or Korean, evocative, no quotes), "subtitle" (one short evocative Korean line), and "cover" — one plain id from this batch’s non-duplicate photos (a wide landscape with calm space for a title).',
       'Return ONLY a JSON object in exactly this shape:',
-      '{"title":"...","subtitle":"...","cover":"p-xxxxxxx","duplicates":["p-xxxxxxx"],"dayTitles":{"YYYY-MM-DD":"..."},"dayNotes":{"YYYY-MM-DD":"..."},"captions":{"p-xxxxxxx":"..."}}',
+      '{"title":"...","subtitle":"...","cover":"p-xxxxxxx","duplicates":["p-xxxxxxx"],"dayTitles":{"YYYY-MM-DD":"..."},"dayNotes":{"YYYY-MM-DD":"..."},"places":{"p-xxxxxxx":"English · 中文"},"captions":{"p-xxxxxxx":"..."}}',
       'Rules:',
       '- "duplicates" is an array of plain id strings from this batch only (never the cover). Use [] when there are none.',
       '- "captions" MUST be an object with one entry for EVERY non-duplicate id in this batch. Each key is the exact plain id (for example "p-abc123") with NO "ID:" prefix or quotes; each value is one short warm Korean sentence (no emoji, <= 45 characters).',
+      '- "places" only for ids in this batch that have "gps" and no "place". Do not overwrite places that are already given.',
       '- Never invent IDs. No markdown, no commentary. Do not omit any caption or day note.'
     ].join('\n');
   }
@@ -281,7 +285,7 @@
       'Some captions are missing. Write one short warm Korean caption for EVERY listed photo id below (no emoji, <= 45 characters).',
       'The photo ids are: ' + ids.join(', '),
       'Return ONLY JSON in this exact shape:',
-      '{"captions":{' + ids.map(function (id) { return JSON.stringify(id) + '":"..."'; }).join(',') + '}}',
+      '{"captions":{' + ids.map(function (id) { return JSON.stringify(id) + ':"..."'; }).join(',') + '}}',
       'Rules: every key must be one of the exact plain ids above, with NO "ID:" prefix. Do not add extra ids, markdown, or commentary.'
     ].join('\n');
   }
@@ -320,12 +324,75 @@
   /* ======================================================================
      배치 합치기 · 보조 재시도 · 최종 반영
      ====================================================================== */
+  /** place 문자열 정리 — 따옴표·공백·구분점 정돈 ('The Bund • 外滩' → 'The Bund · 外滩') */
+  function cleanPlace(v) {
+    if (v && typeof v === 'object') v = v.place != null ? v.place : (v.name != null ? v.name : (v.text != null ? v.text : (v.value != null ? v.value : '')));
+    let s = String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
+    s = s.replace(/^[\s"'`“”‘’]+|[\s"'`“”‘’]+$/g, '');
+    s = s.replace(/^place\s*[:：]\s*/i, '').trim();
+    s = s.replace(/\s*[·•・|]\s*/g, ' · ').trim();
+    return s.slice(0, 80);
+  }
+  /** places 가 객체·배열 변형이어도 id(소문자)→장소 Map */
+  function placeMap(raw) {
+    const map = new Map();
+    if (!raw || typeof raw !== 'object') return map;
+    if (raw.places && typeof raw.places === 'object') raw = raw.places;
+    function add(k, v) {
+      const key = idKey(k);
+      const p = cleanPlace(v);
+      if (key && p && !map.has(key)) map.set(key, p);
+    }
+    if (Array.isArray(raw)) {
+      raw.forEach(function (it) {
+        if (!it || typeof it !== 'object') return;
+        add(it.id != null ? it.id : (it.photoId != null ? it.photoId : it.photo_id), it.place != null ? it.place : (it.name != null ? it.name : it.text));
+      });
+      return map;
+    }
+    Object.keys(raw).forEach(function (k) { add(k, raw[k]); });
+    return map;
+  }
+  /** AI 정리에서 '남기는 사진' 판정 — applyJob 과 똑같은 규칙 (살리기 keep 은 중복이어도 남긴다) */
+  function isKeptByAi(p, dupSet) {
+    if (!p) return false;
+    return p.manual === 'keep' || (p.manual !== 'out' && !dupSet.has(idKey(p.id)));
+  }
+  /** AI가 한 배치를 통째로(또는 거의 다) 중복이라고 돌려보낸 과잉 응답인지 */
+  function absurdDupCount(dupCount, total) {
+    if (!(dupCount > 0) || !(total > 0)) return false;
+    if (dupCount >= total) return true;
+    if (total >= 3 && dupCount >= total - 1) return true;
+    return dupCount / total >= 0.85;
+  }
   function mergeBatch(acc, res, list, trip) {
+    if (!acc.places) acc.places = {};
     const byKey = new Map(list.map(function (p) { return [idKey(p.id), p]; }));
+    // 1) 중복 — 이 배치 사진만. AI가 배치를 통째로/거의 다 중복이라고 하면(과잉 응답) 그 배치의 중복 제외를 통째로 무시하고 모두 남긴다
+    const rawDups = [];
     idList(res.duplicates != null ? res.duplicates : res.duplicate).forEach(function (raw) {
       const k = idKey(raw);
-      if (byKey.has(k) && acc.duplicates.indexOf(k) < 0) acc.duplicates.push(k);
+      if (byKey.has(k) && rawDups.indexOf(k) < 0) rawDups.push(k);
     });
+    if (absurdDupCount(rawDups.length, list.length)) {
+      acc.dupGuarded = (acc.dupGuarded || 0) + 1;
+      acc.dupGuardedIds = (acc.dupGuardedIds || 0) + rawDups.length;
+    } else {
+      rawDups.forEach(function (k) {
+        const p = byKey.get(k);
+        if (p && p.manual === 'keep') return;   // 직접 살리기한 사진은 AI가 중복으로 불러도 지우지 않는다
+        if (acc.duplicates.indexOf(k) < 0) acc.duplicates.push(k);
+      });
+    }
+    // 2) places — GPS 있고 장소가 비어 있는 이 배치 사진만
+    if (res.places != null) {
+      placeMap(res.places).forEach(function (v, k) {
+        const p = byKey.get(k);
+        if (!p || p.lat == null || p.lng == null) return;
+        if (String(p.place || '').trim()) return;
+        if (!acc.places[k]) acc.places[k] = v;
+      });
+    }
     captionMap(res.captions != null ? res.captions : res.caption).forEach(function (v, k) {
       if (!acc.captions[k]) acc.captions[k] = v;
     });
@@ -346,12 +413,18 @@
       const cov = idKey(res.cover != null ? res.cover : res.coverId);
       if (cov && byKey.has(cov)) acc.cover = byKey.get(cov).id;
     }
+    // 표지는 절대 중복으로 빼지 않는다
+    if (acc.cover) {
+      const ci = acc.duplicates.indexOf(idKey(acc.cover));
+      if (ci >= 0) acc.duplicates.splice(ci, 1);
+    }
   }
 
   /** 빠진 캡션(이 배치의 남긴 사진 id만) · 빠진 날짜 제목/노트(이 배치에 나온 날짜만) → 보조 호출 1회씩 */
   async function retryMissing(acc, list, trip, imgParts, label) {
     const dupSet = new Set(acc.duplicates);
-    const kept = list.filter(function (p) { return !dupSet.has(idKey(p.id)); });
+    // applyJob 과 같은 규칙 — 직접 살리기(manual==='keep')한 사진은 중복 목록에 있어도 캡션·노트 대상에서 빠지지 않는다
+    const kept = list.filter(function (p) { return isKeptByAi(p, dupSet); });
     const missingCaps = kept.filter(function (p) { return !acc.captions[idKey(p.id)]; });
     if (missingCaps.length) {
       note(label + ' · 빠진 캡션 ' + missingCaps.length + '장만 다시 요청…', false);
@@ -377,7 +450,7 @@
       note(label + ' · 빠진 날짜 제목·노트 ' + missingDays.length + '일만 다시 요청…', false);
       await u.nextFrame();
       const daysData = missingDays.map(function (date) {
-        const ps = list.filter(function (p) { return p.date === date && !dupSet.has(idKey(p.id)); });
+        const ps = list.filter(function (p) { return p.date === date && isKeptByAi(p, dupSet); });
         const item = { date: date, photos: ps.length };
         const day = trip.days.find(function (d) { return d.date === date; });
         if (day && day.title) item.title = day.title;
@@ -403,8 +476,17 @@
   /** AI 결과를 여행에 반영한다. 수동 잠금(p.manual 'out'/'keep')은 AI가 건드리지 않는다. */
   function applyJob(trip, job) {
     const acc = job.acc || {};
-    const dupSet = new Set(acc.duplicates || []);
     const photos = V.tripPhotos(trip);
+    // 최종 안전장치 — 살리기·빼기 표시를 뺀 사진이 거의 전부 '중복'이면(한 번에 여행이 통째로 비는 사고) 중복 제외를 무시한다
+    const dupRaw = new Set(acc.duplicates || []);
+    let aiDupCandidates = 0;
+    photos.forEach(function (p) { if (p.manual !== 'out' && p.manual !== 'keep' && dupRaw.has(idKey(p.id))) aiDupCandidates += 1; });
+    const dupGuardedAll = absurdDupCount(aiDupCandidates, photos.length);
+    const dupSet = dupGuardedAll ? new Set() : dupRaw;
+    if (dupGuardedAll) {
+      if (!acc.dupGuarded) acc.dupGuarded = 1;
+      acc.dupGuardedIds = Math.max(acc.dupGuardedIds || 0, aiDupCandidates);
+    }
     photos.forEach(function (p) {
       if (p.manual === 'out') p.removed = 'manual';
       else if (p.manual === 'keep') p.removed = null;
@@ -419,6 +501,16 @@
       if (c) { p.caption = c.slice(0, 140); captionsN += 1; }
       if (!String(p.caption || '').trim()) missingCaps += 1;
     });
+    // 장소 — AI가 좌표로 짚어 준 places 는 장소가 비어 있는 GPS 사진에만 채운다
+    let placesN = 0;
+    if (acc.places && typeof acc.places === 'object') {
+      photos.forEach(function (p) {
+        if (p.lat == null || p.lng == null) return;
+        if (String(p.place || '').trim()) return;
+        const pl = acc.places[idKey(p.id)];
+        if (pl) { p.place = String(pl).slice(0, 80); placesN += 1; }
+      });
+    }
     if (acc.title) trip.title = acc.title;
     if (acc.subtitle) trip.subtitle = acc.subtitle;
     let noteN = 0, titleN = 0;
@@ -451,7 +543,8 @@
       total: photos.length, kept: photos.length - out.length, duplicates: out.filter(function (p) { return p.removed === 'ai'; }).length,
       captions: captionsN, captionTotal: photos.length - out.length, missingCaptions: missingCaps,
       dayNotes: noteN, dayTitles: titleN, daysMissingNote: daysMissingNote, batches: job.totalBatches || 0,
-      manualOut: out.filter(function (p) { return p.removed === 'manual'; }).length
+      manualOut: out.filter(function (p) { return p.removed === 'manual'; }).length,
+      places: placesN, dupGuarded: acc.dupGuarded || 0, dupGuardedIds: acc.dupGuardedIds || 0
     };
     trip.ai = ai;
     return ai;
@@ -472,7 +565,7 @@
     return photos;
   }
   function newAcc() {
-    return { title: '', subtitle: '', cover: '', usedModel: '', dayTitles: {}, dayNotes: {}, duplicates: [], captions: {}, auxErrors: 0 };
+    return { title: '', subtitle: '', cover: '', usedModel: '', dayTitles: {}, dayNotes: {}, duplicates: [], places: {}, captions: {}, auxErrors: 0, dupGuarded: 0, dupGuardedIds: 0 };
   }
 
   async function executeJob(trip, job) {
@@ -565,6 +658,7 @@
       if (!job.acc.dayTitles) job.acc.dayTitles = {};
       if (!job.acc.dayNotes) job.acc.dayNotes = {};
       if (!Array.isArray(job.acc.duplicates)) job.acc.duplicates = [];
+      if (!job.acc.places || typeof job.acc.places !== 'object') job.acc.places = {};
       await u.nextFrame();
       ai = await executeJob(trip, job);
     } catch (e) {
@@ -588,14 +682,15 @@
     }
 
     // 완료 — 거짓 성공 방지: 빈 캡션·빈 노트가 남아 있으면 성공이라고 말하지 않는다
+    const guardNote = ai.dupGuarded ? (' · ⚠ 과잉 중복 응답 ' + ai.dupGuarded + '배치는 빼지 않고 모두 남겼어요') : '';
     if (ai.missingCaptions === 0 && ai.daysMissingNote === 0) {
-      note('✨ AI가 중복 ' + ai.duplicates + '장만 빼고 ' + ai.kept + '장을 남겼어요 · 캡션 ' + ai.captions + '장 · 에디터스 노트 ' + ai.dayNotes + '일', false);
+      note('✨ AI가 중복 ' + ai.duplicates + '장만 빼고 ' + ai.kept + '장을 남겼어요 · 캡션 ' + ai.captions + '장 · 에디터스 노트 ' + ai.dayNotes + '일' + (ai.places ? ' · 장소 ' + ai.places + '곳' : '') + guardNote, false);
       if (V.toast) V.toast('✨ AI가 중복 ' + ai.duplicates + '장을 빼고 ' + ai.kept + '장의 저널을 썼어요');
     } else {
       const bits = [];
       if (ai.missingCaptions) bits.push('캡션 ' + ai.missingCaptions + '장');
       if (ai.daysMissingNote) bits.push('에디터스 노트 ' + ai.daysMissingNote + '일');
-      note('⚠️ AI 정리는 끝났지만 ' + bits.join(' · ') + '이 비어 있어요 — 다시 누르면 빈 곳을 채웁니다.', true);
+      note('⚠️ AI 정리는 끝났지만 ' + bits.join(' · ') + '이 비어 있어요 — 다시 누르면 빈 곳을 채웁니다.' + guardNote, true);
       if (V.toast) V.toast('AI 정리가 끝났지만 ' + bits.join(' · ') + '이 비어 있어요');
     }
   }
@@ -614,6 +709,8 @@
     config: config, ready: ready, saveConfig: saveConfig, clearConfig: clearConfig, keyProblem: keyProblem,
     normModel: normModel, modelChain: modelChain, errorText: errorText, json: json,
     idRaw: idRaw, idKey: idKey, cleanText: cleanText, captionMap: captionMap, idList: idList, dayMap: dayMap,
+    cleanPlace: cleanPlace, placeMap: placeMap, isKeptByAi: isKeptByAi, absurdDupCount: absurdDupCount,
+    mergeBatch: mergeBatch, applyJob: applyJob,
     batchPrompt: batchPrompt, captionPrompt: captionPrompt, notesPrompt: notesPrompt,
     allPhotosByTime: allPhotosByTime, startOrResume: startOrResume, isBusy: isBusy, jobState: jobState
   };

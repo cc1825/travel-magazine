@@ -27,8 +27,32 @@
     blobUrls.forEach(function (url) { try { URL.revokeObjectURL(url); } catch (e) {} });
     blobUrls.clear();
   }
-  /** 작은 카드용 썸네일 — 구글 포토 사진은 =w400 주소가 따로 있다 */
-  function thumb(p) { return (p && p.thumbUrl) || src(p); }
+  /** 이 사진이 지금 그 주소로 표시되는지 — img onerror 폴백에서 주인 사진을 찾을 때 */
+  function isSrcFor(p, s) {
+    if (!p || !s) return false;
+    if (p.url) return p.url === s || p.thumbUrl === s;
+    if (p.blob) return blobUrls.get(p.id) === s;
+    return false;
+  }
+  /** blob URL 이 만료·해제됐을 때 p.blob 으로 새 objectURL 을 한 번 만든다 */
+  function refreshUrl(p) {
+    if (!p || !p.blob) return '';
+    revoke(p.id);
+    return src(p);
+  }
+  /**
+   * 작은 카드용 썸네일
+   * - 구글 포토: Worker 주소가 있으면 Worker /thumb?w=400 (캐시·CORS·lh3 429 회피)
+   *   없으면 직통 =w400
+   */
+  function thumb(p) {
+    if (!p) return '';
+    if (p.gp) {
+      const proxied = thumbUrl(p, 400);
+      if (proxied) return proxied;
+    }
+    return p.thumbUrl || src(p);
+  }
   function time(p) {
     const t = Date.parse((p && p.takenAt) || '');
     return isFinite(t) ? t : u.parseDateStr(p && p.date).getTime();
@@ -61,7 +85,7 @@
     } catch (e) { return null; }
     finally { if (c) { try { c.width = 0; c.height = 0; } catch (e) {} } }
   }
-  V.photo = { src: src, thumb: thumb, time: time, revoke: revoke, revokeAll: revokeAll, loadEl: loadEl, thumbPart: thumbPart };
+  V.photo = { src: src, thumb: thumb, time: time, revoke: revoke, revokeAll: revokeAll, isSrcFor: isSrcFor, refreshUrl: refreshUrl, loadEl: loadEl, thumbPart: thumbPart };
 
   /* ======================================================================
      구글 포토 공유 링크 — Cloudflare Worker 경유 (Worker 주소는 코드에 넣지 않는다)
@@ -252,7 +276,7 @@
 
   async function importAlbum(images, title, total, linkUrl) {
     const state = V.state;
-    const mode = state.uploadMode || ((state.trip && state.trip.isSample) ? 'new' : 'add');
+    const mode = state.uploadMode || 'append';
     V.closeUploadSheet();
     V.busy(true, '구글 포토 앨범 정리 중…', 0.02);
     await u.nextFrame();
@@ -293,6 +317,7 @@
       V.busy(false);
       if (mode !== 'new') V.renderBook();
       V.openManageSheet();
+      if (V.geo) V.geo.schedule(records);
       const sampled = picked.length < totalN ? ' (' + totalN + '장 중 ' + picked.length + '장을 날짜별로 고르게 추림)' : '';
       V.toast((title ? ('‘' + title + '’ ') : '') + totalN + '장 앨범 → ' + picked.length + '장을 담았어요' + sampled);
     } catch (e) {
@@ -361,6 +386,185 @@
     loadAlbum: loadAlbum, syncConfig: syncConfig, toggleWorkerPanel: toggleWorkerPanel
   };
   V.gp = gp;
+
+  /* ======================================================================
+     GPS → 장소 이름 (OpenStreetMap Nominatim · 무료)
+     - 좌표를 ~250m 격자(0.0025°)로 묶어 한 곳당 한 번만 조회한다.
+     - 중국(country_code=cn)은 `English · 中文`, 그 밖은 `English · 한글`.
+     - 직접 적은 · 이미 채워진 p.place 는 절대 덮지 않는다.
+     - 캐시: 메모리 + localStorage(voyage.geo.v1, 최대 300칸). 요청 간격 ≥ 1.05초.
+     - 중국 본토처럼 Nominatim 이 막히면 js/ai.js batchPrompt 의 places 가 보완한다.
+     ====================================================================== */
+  const GEO_LS = 'voyage.geo.v1';
+  const GEO_CELL = 0.0025;     // ≈250m 격자
+  const GEO_MAX = 300;         // localStorage 캐시 상한
+  const GEO_GAP_MS = 1050;     // Nominatim 요청 간격 (초당 1회 이하)
+  const GEO_API = 'https://nominatim.openstreetmap.org/reverse';
+  const GEO_TIMEOUT = 8000;
+  const RE_CJK = /[\u3400-\u9fff\uf900-\ufaff]/;
+  const RE_HANGUL = /[\uac00-\ud7a3\u1100-\u11ff\u3130-\u318f]/;
+  const RE_LATIN = /^[\x20-\x7e\u00c0-\u024f\u1e00-\u1eff\u2018-\u201f]+$/;
+  let geoCache = null, geoLastAt = 0, geoBusy = false, geoPending = [], geoScheduled = [], geoTimer = null;
+
+  function geoCellKey(lat, lng) {
+    return Math.round(Number(lat) / GEO_CELL) + ',' + Math.round(Number(lng) / GEO_CELL);
+  }
+  function geoLoadCache() {
+    if (geoCache) return geoCache;
+    geoCache = new Map();
+    const raw = u.readLS(GEO_LS, null);
+    if (raw && typeof raw === 'object') {
+      Object.keys(raw).forEach(function (k) { if (typeof raw[k] === 'string') geoCache.set(k, raw[k]); });
+    }
+    return geoCache;
+  }
+  function geoSaveCache() {
+    if (!geoCache) return;
+    const keys = Array.from(geoCache.keys());
+    while (keys.length > GEO_MAX) geoCache.delete(keys.shift());
+    const out = {};
+    geoCache.forEach(function (v, k) { out[k] = v; });
+    u.writeLS(GEO_LS, out);
+  }
+  function geoWait(ms) { return new Promise(function (resolve) { window.setTimeout(resolve, ms); }); }
+  function geoCleanPart(s) {
+    return String(s == null ? '' : s).replace(/\s+/g, ' ').replace(/^[\s,·\-–—]+|[\s,·\-–—]+$/g, '').slice(0, 48);
+  }
+  function geoPickShort(r) {
+    const a = (r && r.address) || {};
+    const list = [r && r.name, a.tourism, a.attraction, a.leisure, a.historic, a.amenity, a.shop,
+      a.neighbourhood, a.suburb, a.city_district, a.city, a.town, a.village, a.county];
+    for (let i = 0; i < list.length; i += 1) {
+      const v = String(list[i] == null ? '' : list[i]).trim();
+      if (v) return v;
+    }
+    return '';
+  }
+  function geoLatinFromAddress(a) {
+    const list = [a.tourism, a.attraction, a.leisure, a.historic, a.neighbourhood, a.suburb, a.city_district, a.city, a.town, a.village, a.county, a.state];
+    for (let i = 0; i < list.length; i += 1) {
+      const v = String(list[i] == null ? '' : list[i]).trim();
+      if (v && RE_LATIN.test(v)) return v;
+    }
+    return '';
+  }
+  /** Nominatim reverse 응답 → `English · 中文` (중국) / `English · 한글` (그 밖) · 같으면 하나만 */
+  function formatPlace(r) {
+    if (!r || typeof r !== 'object' || r.error) return '';
+    const nd = (r.namedetails && typeof r.namedetails === 'object') ? r.namedetails : {};
+    const a = (r.address && typeof r.address === 'object') ? r.address : {};
+    const cc = String(a.country_code || '').toLowerCase();
+    const short = geoPickShort(r);
+    const localRaw = String(nd.name || '').trim();
+    let en = String(nd['name:en'] || '').trim();
+    if (!en && short && RE_LATIN.test(short)) en = short;
+    if (!en) en = geoLatinFromAddress(a);
+    if (!en && localRaw && RE_LATIN.test(localRaw)) en = localRaw;
+    let local = '';
+    if (cc === 'cn') {
+      local = String(nd['name:zh'] || nd['name:zh-Hans'] || nd['name:zh-CN'] || '').trim();
+      if (!local && RE_CJK.test(short)) local = short;
+      if (!local && RE_CJK.test(localRaw)) local = localRaw;
+    } else {
+      local = String(nd['name:ko'] || '').trim();
+      if (!local && RE_HANGUL.test(short)) local = short;
+      if (!local && RE_HANGUL.test(localRaw)) local = localRaw;
+    }
+    en = geoCleanPart(en);
+    local = geoCleanPart(local);
+    if (en && local && en.toLowerCase() === local.toLowerCase()) local = '';
+    if (!en) en = local;
+    if (!en) return '';
+    return (local && local !== en) ? (en + ' · ' + local).slice(0, 80) : en.slice(0, 80);
+  }
+
+  async function geoReverse(lat, lng) {
+    const gap = GEO_GAP_MS - (Date.now() - geoLastAt);
+    if (gap > 0) await geoWait(gap);
+    geoLastAt = Date.now();
+    const url = GEO_API + '?format=jsonv2&lat=' + encodeURIComponent(Number(lat).toFixed(5)) +
+      '&lon=' + encodeURIComponent(Number(lng).toFixed(5)) + '&zoom=16&addressdetails=1&namedetails=1&accept-language=en';
+    let ctl = null, timer = null;
+    try { ctl = window.AbortController ? new window.AbortController() : null; } catch (e) { ctl = null; }
+    if (ctl) timer = window.setTimeout(function () { try { ctl.abort(); } catch (e) {} }, GEO_TIMEOUT);
+    try {
+      const res = await window.fetch(url, { headers: { 'Accept': 'application/json' }, signal: ctl ? ctl.signal : undefined });
+      if (!res.ok) return { ok: false, status: res.status };
+      try { return { ok: true, data: await res.json() }; } catch (e) { return { ok: false, status: res.status }; }
+    } catch (e) { return { ok: false, status: 0 }; }
+    finally { if (timer) window.clearTimeout(timer); }
+  }
+
+  function geoIsCurrent(p) {
+    const st = V.state;
+    return !!(st && st.photos && st.photos.get(p.id) === p);
+  }
+
+  async function geoFill(photos) {
+    (photos || []).forEach(function (p) { if (p) geoPending.push(p); });
+    if (geoBusy) return 0;
+    geoBusy = true;
+    let filled = 0;
+    try {
+      while (geoPending.length) {
+        const batch = geoPending; geoPending = [];
+        const cache = geoLoadCache();
+        const cells = new Map();
+        batch.forEach(function (p) {
+          if (!p || p.lat == null || p.lng == null) return;
+          if (!isFinite(Number(p.lat)) || !isFinite(Number(p.lng))) return;
+          if (String(p.place || '').trim()) return;   // 이미 채워졌거나 직접 적은 장소는 절대 덮지 않는다
+          if (!geoIsCurrent(p)) return;               // 다른 여행으로 넘어간 사진은 건너뛴다
+          const key = geoCellKey(p.lat, p.lng);
+          if (!cells.has(key)) cells.set(key, { key: key, lat: Number(p.lat), lng: Number(p.lng), photos: [] });
+          cells.get(key).photos.push(p);
+        });
+        for (const cell of cells.values()) {
+          let place = cache.has(cell.key) ? cache.get(cell.key) : null;
+          if (place == null) {
+            const out = await geoReverse(cell.lat, cell.lng);
+            place = out.ok ? formatPlace(out.data) : '';
+            if (!cache.has(cell.key)) cache.set(cell.key, place);
+            geoSaveCache();
+          }
+          if (!place) continue;
+          const got = [];
+          cell.photos.forEach(function (p) {
+            if (String(p.place || '').trim()) return;
+            if (!geoIsCurrent(p)) return;
+            p.place = place;
+            if (V.markDirtyPhoto) V.markDirtyPhoto(p);
+            got.push(p.id);
+            filled += 1;
+          });
+          if (got.length) {
+            if (V.applyPlaceToDom) V.applyPlaceToDom(got);
+            if (V.saveNow) V.saveNow();
+          }
+        }
+      }
+    } catch (e) { /* 위치 이름은 조용히 포기 — AI 보완·직접 입력이 있다 */ }
+    finally { geoBusy = false; }
+    if (filled > 0 && V.toast) V.toast('📍 ' + filled + '장의 장소 이름을 채웠어요');
+    return filled;
+  }
+
+  function geoSchedule(photos) {
+    (photos || []).forEach(function (p) { if (p) geoScheduled.push(p); });
+    if (geoTimer) window.clearTimeout(geoTimer);
+    geoTimer = window.setTimeout(function () {
+      geoTimer = null;
+      const batch = geoScheduled; geoScheduled = [];
+      geoFill(batch);
+    }, 450);
+  }
+
+  V.geo = {
+    CELL: GEO_CELL, GAP_MS: GEO_GAP_MS, LS_KEY: GEO_LS, MAX: GEO_MAX,
+    cellKey: geoCellKey, formatPlace: formatPlace, reverse: geoReverse, fill: geoFill, schedule: geoSchedule,
+    cacheSize: function () { return geoLoadCache().size; },
+    reset: function () { geoCache = null; geoLastAt = 0; geoPending = []; geoScheduled = []; if (geoTimer) { window.clearTimeout(geoTimer); geoTimer = null; } }
+  };
 
   /* ======================================================================
      기기 파일 — EXIF · 1200px 리사이즈 · ZIP · 한 장씩 순차 저장
@@ -615,6 +819,7 @@
         V.renderBook();
         const first = V.tripPhotos(trip).find(V.isKeptPhoto);
         if (first) V.goToPhoto(first.id);
+        if (V.geo) V.geo.schedule(addedIds.map(function (pid) { return state.photos.get(pid); }).filter(Boolean));
       }
       V.busy(false);
       if (addedIds.length > 0) V.openManageSheet();
@@ -639,7 +844,7 @@
       if (ev.target.closest('#gpWorkerToggle')) { toggleWorkerPanel(); return; }
       if (ev.target.closest('#gpWorkerSave')) { saveWorkerFromInput(); return; }
       if (ev.target.closest('#upPick')) {
-        const mode = V.state.uploadMode || ((V.state.trip && V.state.trip.isSample) ? 'new' : 'add');
+        const mode = V.state.uploadMode || 'append';
         V.pickFiles(mode);
       }
     });

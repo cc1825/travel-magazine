@@ -32,8 +32,8 @@
       </div>
       <div class="topbar-center" id="topChapter" aria-live="polite">VOL. 01 · TRAVEL JOURNAL</div>
       <div class="topbar-actions">
-        <button id="btnAddPhotos" class="btn-ghost" type="button" title="사진 올리기">
-          <span class="plus" aria-hidden="true">＋</span><span class="lbl-long">사진 올리기</span><span class="lbl-short">사진</span>
+        <button id="btnManage" class="btn-ghost" type="button" title="사진 관리 · 빼기 · 표지 · 사진 추가">
+          <span class="lbl-long">사진 관리</span><span class="lbl-short">사진 관리</span>
         </button>
         <button id="btnPrint" class="btn-ghost" type="button" title="PDF 저장 · 인쇄">
           <span class="lbl-long">PDF / 인쇄</span><span class="lbl-short">PDF</span>
@@ -90,8 +90,9 @@
   <div class="sheet-backdrop" id="uploadSheet" hidden>
     <div class="sheet upload-sheet" role="dialog" aria-modal="true" aria-label="사진 추가">
       <button class="sheet-close" data-close="uploadSheet" type="button" aria-label="닫기">×</button>
-      <p class="kicker">ADD PHOTOS</p>
-      <h2 class="up-title serif">사진 추가</h2>
+      <p class="kicker" id="upKicker">ADD PHOTOS</p>
+      <h2 class="up-title serif" id="upTitle">이 여행에 사진 추가</h2>
+      <p class="up-context" id="upContext" hidden></p>
       <p class="up-lead">사진은 이 브라우저 안에서만 정리되고, 공개 저장소에는 아무것도 올라가지 않아요.</p>
       <div class="up-choices">
         <section class="up-card" id="upPhoneCard">
@@ -180,12 +181,21 @@
   <div class="sheet-backdrop" id="librarySheet" hidden>
     <div class="sheet library-sheet" role="dialog" aria-modal="true" aria-label="내 여행들">
       <button class="sheet-close" data-close="librarySheet" type="button" aria-label="닫기">×</button>
-      <p class="kicker">LIBRARY</p>
-      <h2 class="lib-title serif">내 여행들</h2>
+      <header class="lib-head">
+        <p class="kicker">LIBRARY</p>
+        <h2 class="lib-title serif">내 여행들</h2>
+      </header>
+      <button class="lib-start" id="libNew" type="button">
+        <span class="lib-start-body">
+          <span class="lib-start-kicker">NEW JOURNEY</span>
+          <span class="lib-start-title serif">새 여행 시작</span>
+          <span class="lib-start-sub">사진을 골라 새 여행 매거진을 펼쳐요</span>
+        </span>
+        <span class="lib-start-arrow" aria-hidden="true">→</span>
+      </button>
+      <p class="lib-label">여행 목록</p>
       <div class="lib-list" id="libList"></div>
       <div class="lib-actions">
-        <button class="lib-primary" id="libNew" type="button">＋ 사진 올리고 새 여행 시작</button>
-        <button class="lib-wide" id="libCuration" type="button">사진 관리 · 빼기·표지 고르기</button>
         <button id="libExport" type="button">JSON 내보내기</button>
         <button id="libImport" type="button">JSON 불러오기</button>
       </div>
