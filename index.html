@@ -91,7 +91,7 @@
             <button id="psPlaceApply" class="chip-btn ps-place-apply" type="button" hidden>같은 곳 적용</button>
           </div>
         </div>
-        <label class="field"><span>캡션</span><textarea id="psCaption" rows="2" placeholder="이 순간을 한 줄로 남겨보세요"></textarea></label>
+        <label class="field"><span>캡션</span><textarea id="psCaption" rows="1" placeholder="이 순간을 한 줄로 남겨보세요"></textarea></label>
         <label class="field"><span>날짜</span><input id="psDate" type="date"></label>
         <div class="ps-actions">
           <button id="psPrev" class="chip-btn" type="button">← 앞으로</button>
@@ -191,12 +191,20 @@
         <p class="mg-summary" id="mgSummary">—</p>
       </div>
       <div class="mg-ai" id="mgAi">
-        <div class="mg-ai-row">
-          <button class="ai-run" id="aiRun" type="button">✨ AI로 저널 정리하기</button>
-          <button class="chip-btn" id="aiKeyOpen" type="button">🔑 Gemini 키 입력</button>
+        <div class="mg-ai-resume" id="aiResumeRow" hidden>
+          <button class="ai-run ai-resume" id="aiRunResume" type="button">▶ 이어서 완료하기</button>
+          <span class="ai-resume-sub" id="aiResumeSub"></span>
+        </div>
+        <div class="mg-ai-actions" id="mgAiActions">
+          <button class="ai-run" id="aiRunOrganize" type="button">✨ AI로 정리</button>
+          <button class="ai-run ai-run-soft" id="aiRunCaptions" type="button">💬 캡션 채우기</button>
+        </div>
+        <p class="ai-sub" id="aiSub">정리: 중복 제외 + 전체 / 캡션 채우기: 중복 안 건드리고 빈 글만</p>
+        <p class="ai-hint" id="aiHint">Gemini API 키를 넣으면 AI가 사진을 시간순으로 살펴봐요. <b>✨ AI로 정리</b>는 중복·연속촬영 컷을 빼고 캡션·제목·장소·표지까지 쓰고, <b>💬 캡션 채우기</b>는 빼기·중복 분류는 그대로 두고 빈 캡션과 빈 글만 채워요. 40장씩 나눠 처리하고 배치마다 저장하니 중간에 끊겨도 이어서 완료할 수 있어요.</p>
+        <div class="mg-ai-meta">
+          <button class="ai-key-link" id="aiKeyOpen" type="button">🔑 Gemini 키 입력</button>
           <span class="ai-state" id="aiState" hidden></span>
         </div>
-        <p class="ai-hint" id="aiHint">Gemini API 키를 넣으면 AI가 <b>처음 한 번은 사진 전체를 시간순으로 살펴서 중복·연속촬영 컷만 빼고</b>, 여행 제목·표지·표지 장소·목차 소개글·날짜별 제목·에디터스 노트·구체적인 장소 이름·사진별 한 줄 캡션을 써 줘요. <b>그다음부터 AI를 누르면 빼기·살리기와 중복 분류는 그대로 두고 캡션만 다시 써요.</b> 40장씩 나눠 처리하고 배치마다 저장하니, 중간에 끊겨도 이어서 완료할 수 있어요.</p>
         <div class="ai-key-panel" id="aiKeyPanel" hidden>
           <label class="field"><span>Gemini API 키 (이 기기에만 저장)</span><input id="aiKeyInput" type="password" autocomplete="off" spellcheck="false" placeholder="AIza… 또는 AQ.…"></label>
           <label class="field"><span>모델 (기본 gemini-3.5-flash-lite)</span><input id="aiModelInput" type="text" autocomplete="off" spellcheck="false" list="aiModelList" placeholder="gemini-3.5-flash-lite"></label>

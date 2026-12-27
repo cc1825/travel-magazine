@@ -77,7 +77,9 @@
   const printRoot = $('#printRoot');
   const mgEls = {
     summary: $('#mgSummary'), keepN: $('#mgKeepN'), outN: $('#mgOutN'), body: $('#mgBody'),
-    note: $('#aiNote'), hint: $('#aiHint'), state: $('#aiState'), run: $('#aiRun'),
+    note: $('#aiNote'), hint: $('#aiHint'), state: $('#aiState'),
+    runOrganize: $('#aiRunOrganize'), runCaptions: $('#aiRunCaptions'),
+    resumeRow: $('#aiResumeRow'), resume: $('#aiRunResume'), resumeSub: $('#aiResumeSub'),
     keyOpen: $('#aiKeyOpen'), keyPanel: $('#aiKeyPanel'), keyInput: $('#aiKeyInput'), model: $('#aiModelInput'),
     gpNote: $('#mgGpNote')
   };
@@ -177,6 +179,7 @@
     let changed = false;
     if (trip.curation) { delete trip.curation; changed = true; }
     if (trip.aiJob && (!trip.aiJob.acc || !Array.isArray(trip.aiJob.photoIds))) { delete trip.aiJob; changed = true; }
+    if (trip.aiJob && trip.aiJob.mode === 'dedup') { trip.aiJob.mode = 'organize'; changed = true; }
     if (trip.ai && typeof trip.ai === 'object' && !trip.ai.dedupDone && trip.ai.at) { trip.ai.dedupDone = true; changed = true; }
     photos.forEach(function (p) {
       const legacy = p.cur !== undefined || p.lock !== undefined || p.lockSource !== undefined ||
@@ -909,6 +912,7 @@
       : 'GPS 없음';
     psPlace.value = p.place || '';
     psCaption.value = p.caption || '';
+    fitCaptionHeight();
     psDate.value = p.date || '';
     const hasGps = p.lat != null && p.lng != null;
     if (psPin) psPin.hidden = hasGps;
@@ -1249,11 +1253,19 @@
       : '이 사진에 핀을 저장했어요 — 목차의 동선 지도에 표시돼요');
     return saved;
   }
+  /** 캡션 textarea 높이를 내용에 딱 맞춘다 — 1줄이면 장소 입력칸과 같은 높이, 2줄 이상일 때만 늘어난다 */
+  function fitCaptionHeight() {
+    if (!psCaption || photoSheet.hidden) return;
+    psCaption.style.height = 'auto';
+    const h = psCaption.scrollHeight;
+    if (h) psCaption.style.height = (h + 1) + 'px';   // +1 = 아래 밑줄(border-bottom)
+  }
   function openPhotoSheet(pid) {
     const p = state.photos.get(pid); if (!p) return;
     sheetPhotoId = pid;
     populatePhotoSheet();
     photoSheet.hidden = false;
+    fitCaptionHeight();
   }
   function closePhotoSheet(skipRender) {
     if (photoSheet.hidden) return;
@@ -1509,12 +1521,21 @@
     mgEls.note.textContent = aiNoteText || '';
     mgEls.note.className = 'ai-note' + (aiNoteText ? (aiNoteError ? ' is-error' : ' is-ok') : '');
   }
+  let aiActiveMode = 'organize';   // 지금 돌고 있는 AI 버튼 (진행 문구를 그 버튼에만 쓴다)
   const aiUI = {
     note: function (text, isErr) { aiNoteText = text || ''; aiNoteError = !!isErr; paintNote(); },
+    setMode: function (mode) { aiActiveMode = mode === 'captions' ? 'captions' : 'organize'; },
     button: function (text, disabled) {
-      if (!mgEls.run) return;
-      if (disabled !== undefined) mgEls.run.disabled = !!disabled;
-      if (text) mgEls.run.textContent = text;
+      if (!mgEls.runOrganize || !mgEls.runCaptions) return;
+      if (disabled !== undefined) {
+        mgEls.runOrganize.disabled = !!disabled;
+        mgEls.runCaptions.disabled = !!disabled;
+        if (mgEls.resume) mgEls.resume.disabled = !!disabled;
+      }
+      if (text) {
+        const btn = aiActiveMode === 'captions' ? mgEls.runCaptions : mgEls.runOrganize;
+        if (btn) btn.textContent = text;
+      }
     },
     render: function () { renderManageSheet(); },
     job: function () {},   // 배치 체크포인트마다 그리드를 다시 그리지 않는다 (카드 이미지 재요청 방지)
@@ -1609,17 +1630,26 @@
     if (document.activeElement !== mgEls.model) mgEls.model.value = cfg.model;
 
     const js = ai.jobState(trip);
-    const dedupDone = ai.isDedupDone(trip);
-    if (!ai.isBusy()) {
-      mgEls.run.disabled = false;
-      if (js) mgEls.run.textContent = '▶ 이어서 완료하기 (' + (js.done + 1) + '/' + js.total + ' 배치부터)';
-      else if (dedupDone) mgEls.run.textContent = '✨ 캡션 다시 잡기';
-      else mgEls.run.textContent = '✨ AI로 저널 정리하기';
-      mgEls.run.title = dedupDone
-        ? '빼기·살리기와 중복 분류는 그대로 두고, 캡션과 빈 소개글·표지 장소·장소만 다시 씁니다'
-        : '사진 전체를 보고 중복·연속촬영 컷만 빼고, 캡션·제목·날짜 노트·표지·표지 장소·목차 소개글을 씁니다 (처음 1회)';
+    const busyNow = ai.isBusy();
+    // 두 AI 버튼은 항상 같은 이름으로 상시 노출 — 스스로 이름을 바꾸지 않는다 (v17)
+    if (js) {
+      mgEls.resumeRow.hidden = false;
+      mgEls.resume.textContent = '▶ 이어서 완료하기 (' + (js.done + 1) + '/' + js.total + ' 배치부터)';
+      mgEls.resumeSub.textContent = js.mode === 'captions' ? '💬 캡션 채우기' : '✨ AI로 정리';
+      mgEls.resume.disabled = busyNow;
+    } else {
+      mgEls.resumeRow.hidden = true;
+    }
+    if (!busyNow) {
+      mgEls.runOrganize.textContent = '✨ AI로 정리';
+      mgEls.runCaptions.textContent = '💬 캡션 채우기';
+      const lock = !!js;   // 끊긴 작업이 있으면 먼저 「이어서 완료하기」로 마무리한다
+      mgEls.runOrganize.disabled = lock;
+      mgEls.runCaptions.disabled = lock;
+      mgEls.runOrganize.title = '사진 전체를 보고 중복·연속촬영 컷만 빼고, 캡션을 쓰고 빈 제목·부제·표지·표지 장소·목차 소개글·날짜 제목·날짜 노트·장소를 채웁니다 (직접 고친 글·빼기·살리기는 그대로)';
+      mgEls.runCaptions.title = '중복 분류·빼기·살리기는 그대로 두고, 빈 캡션과 빈 표지 장소·목차 소개글·에디터스 노트만 채웁니다 (이미 있는 글은 유지)';
       if (!aiNoteText && js) {
-        aiNoteText = 'AI 정리가 배치 ' + js.done + '/' + js.total + '까지 저장돼 있어요 — 「이어서 완료하기」를 누르면 그다음 배치부터 이어서 완료해요.';
+        aiNoteText = (js.mode === 'captions' ? '캡션 채우기' : 'AI 정리') + '가 배치 ' + js.done + '/' + js.total + '까지 저장돼 있어요 — 「이어서 완료하기」를 누르면 그다음 배치부터 이어서 완료해요.';
         aiNoteError = false;
       }
     }
@@ -1690,7 +1720,7 @@
     mgEls.keyPanel.hidden = true;
     resetAiClear();
     renderManageSheet();
-    aiUI.note('저장했어요. 이제 ✨ AI로 저널 정리하기를 누를 수 있어요.', false);
+    aiUI.note('저장했어요. 이제 ✨ AI로 정리나 💬 캡션 채우기를 누를 수 있어요.', false);
     toast('Gemini 키를 이 기기에 저장했어요');
   }
   function testKey() {
@@ -1993,7 +2023,7 @@
     photoSheet.addEventListener('click', function (e) { if (e.target === photoSheet) closePhotoSheet(); });
     photoSheet.querySelectorAll('[data-close]').forEach(function (b) { b.addEventListener('click', function () { closePhotoSheet(); }); });
     psPlace.addEventListener('input', function () { const p = state.photos.get(sheetPhotoId); if (!p) return; p.place = psPlace.value; p.placeEdited = true; markDirtyPhoto(p); const loc = findPhotoLocation(p.id); if (loc) syncTocDay(loc.dayIndex); scheduleSave(); });
-    psCaption.addEventListener('input', function () { const p = state.photos.get(sheetPhotoId); if (!p) return; p.caption = psCaption.value; p.captionEdited = true; markDirtyPhoto(p); scheduleSave(); });
+    psCaption.addEventListener('input', function () { const p = state.photos.get(sheetPhotoId); if (!p) return; p.caption = psCaption.value; p.captionEdited = true; markDirtyPhoto(p); fitCaptionHeight(); scheduleSave(); });
     if (psPinOpen) psPinOpen.addEventListener('click', function () { if (sheetPhotoId) openPinSheet(sheetPhotoId); });
 
     // 지도 핀 찍기 시트 (앱 내 Leaflet)
@@ -2033,7 +2063,9 @@
       if (covBtn) { mgSetCover(covBtn.dataset.mgCover); return; }
       if (e.target.closest('#mgAdd')) { closeManageSheet(); openUploadSheet('append'); return; }
       if (e.target.closest('#mgDone')) { closeManageSheet(); return; }
-      if (e.target.closest('#aiRun')) { V.ai.startOrResume(); return; }
+      if (e.target.closest('#aiRunOrganize')) { V.ai.startOrResume('organize'); return; }
+      if (e.target.closest('#aiRunCaptions')) { V.ai.startOrResume('captions'); return; }
+      if (e.target.closest('#aiRunResume')) { V.ai.startOrResume(); return; }
       if (e.target.closest('#aiKeyOpen')) {
         mgEls.keyPanel.hidden = !mgEls.keyPanel.hidden;
         if (!mgEls.keyPanel.hidden) mgEls.keyInput.focus();
@@ -2122,7 +2154,7 @@
     };
     if (mqDesktop.addEventListener) mqDesktop.addEventListener('change', onModeChange);
     else if (mqDesktop.addListener) mqDesktop.addListener(onModeChange);
-    window.addEventListener('resize', function () { if (state.map) { try { state.map.invalidateSize(); } catch (e) {} } });
+    window.addEventListener('resize', function () { if (state.map) { try { state.map.invalidateSize(); } catch (e) {} } if (!photoSheet.hidden) fitCaptionHeight(); });
   }
 
   function registerSW() {

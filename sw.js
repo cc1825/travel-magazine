@@ -1,5 +1,5 @@
-/* Voyage · 여행 매거진 — offline app-shell cache (v16: 인쇄 치수 mm 복원 · 인쇄에서 rgba 그라디언트 제거(접힘선 헤어라인·표지 pc-shade 없음) · 표지 장소 GPS 임시값·소개글 보조 호출 재시도) */
-const CACHE = 'voyage-shell-v16';
+/* Voyage · 여행 매거진 — offline app-shell cache (v17: AI 버튼 분리 — ✨ AI로 정리 / 💬 캡션 채우기 · 캡션 자동 높이와 날짜 왼쪽 정렬 · 하단 버튼 좌우 배치) */
+const CACHE = 'voyage-shell-v17';
 const SHELL = [
   './',
   './index.html',

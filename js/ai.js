@@ -1,11 +1,14 @@
 /* ==========================================================================
-   Voyage · AI 저널 정리 (Gemini)
-   - 사진 전체를 시간순으로 40장씩 나눠 AI에게 보낸다.
-   - 1회차 (trip.ai.dedupDone 가 없을 때): 중복·연속촬영 컷 제외 + 여행 제목/부제 · 표지 · 표지 장소(city)
-     · 목차 소개글(intro) · 날짜별 제목 · 날짜별 에디터스 노트 · 장소 · 사진별 캡션.
-   - 2회차부터 (trip.ai.dedupDone === true): 캡션만 다시 쓰는 통과 — AI 에게 duplicates 를 묻지도 않고 받지도 않으며
-     p.removed · p.manual 은 절대 건드리지 않는다. 직접 고친 캡션(captionEdited)·장소(placeEdited)는 두 모드 모두에서 100% 보호.
-   - 배치(40장)마다 trip.aiJob 를 IndexedDB 에 저장 → 끊겨도 멈춘 배치부터 이어서 완료한다.
+   Voyage · AI 저널 정리 (Gemini) — v17: 두 버튼이 각자 한 가지 모드만 맡는다
+   - organize (✨ AI로 정리): 유지 대상(수동 빼기 제외) 사진 전체를 시간순으로 40장씩 보내
+     중복·연속촬영 컷 제외 + 사진별 캡션 + (비어 있고 직접 고치지 않은) 여행 제목·부제·표지·표지 장소(city)
+     · 목차 소개글(intro) · 날짜별 제목·에디터스 노트 · 장소 다듬기.
+   - captions (💬 캡션 채우기): duplicates 를 묻지도 적용하지도 않으며 p.removed · p.manual 은 100% 불변.
+     빈 캡션 사진만 골라 보내 빈 캡션을 채우고(이미 있는 캡션은 유지), 빈 표지 장소·목차 소개글·에디터스 노트만 보충한다.
+     보낼 빈 캡션이 없으면 API 를 부르지 않고, 빈 글이 있을 때만 보조 호출로 그것만 채운다.
+   - 두 모드 공통 보호: 직접 고친 캡션(captionEdited)·장소(placeEdited)·표지 장소(cityEdited)·소개글(introEdited)은
+     절대 덮어쓰지 않는다. 수동 빼기(p.manual === 'out')는 분류 대상에서 빠지고 살리기(manual === 'keep')는 중복으로 빠지지 않는다.
+   - 배치(40장)마다 trip.aiJob 를 IndexedDB 에 저장(mode 포함) → 끊겨도 눌렀던 모드 그대로 멈춘 배치부터 이어서 완료한다.
    ========================================================================== */
 (function (V) {
   'use strict';
@@ -603,10 +606,24 @@
   }
 
   /* ======================================================================
-     1회차 / 2회차 판정 · 보조 여행 소개글
+     모드 · 빈 글 판정 · 보조 여행 소개글
      ====================================================================== */
-  /** 중복 분류(1회차)를 이미 마친 여행인지 — 2회차부터는 캡션만 다시 쓴다 */
-  function isDedupDone(trip) { return !!(trip && trip.ai && trip.ai.dedupDone === true); }
+  /** 작업 모드 — 'organize'(✨ AI로 정리) | 'captions'(💬 캡션 채우기). 예전 저장값 'dedup' 은 organize 로 읽는다 */
+  function normMode(mode) { return mode === 'captions' ? 'captions' : 'organize'; }
+  const DEFAULT_TITLE = '나의 여행';
+  /** 여행 제목이 비어 있거나 새 여행의 기본 자리표시('나의 여행')일 때만 AI 가 쓴다 */
+  function needsTitle(trip) {
+    if (!trip) return false;
+    const t = String(trip.title || '').trim();
+    return !t || t === DEFAULT_TITLE;
+  }
+  function needsSubtitle(trip) { return !trip || !String(trip.subtitle || '').trim(); }
+  /** 표지가 없거나 지금 표지 사진이 빠진 사진이면 AI 가 고를 수 있다 (직접 '표지 지정'한 살아 있는 표지는 유지) */
+  function needsCover(trip) {
+    if (!trip) return false;
+    const cur = trip.coverPhotoId ? V.state.photos.get(trip.coverPhotoId) : null;
+    return !(cur && !cur.removed);
+  }
   function needsIntro(trip) { return !String(trip.intro || '').trim() && trip.introEdited !== true; }
   /** 표지 장소가 아직 없거나 GPS 장소 이름으로 채운 임시값(cityAuto)이면 AI 가 채울 수 있다. 직접 적은 값(cityEdited)은 절대 덮지 않는다 */
   function needsCoverPlace(trip) {
@@ -617,6 +634,11 @@
     const day = ((trip && trip.days) || []).find(function (d) { return d.date === date; });
     if (!day) return false;
     return V.keptPids(day).length > 0 && !String(day.note || '').trim();
+  }
+  function dayNeedsTitle(trip, date) {
+    const day = ((trip && trip.days) || []).find(function (d) { return d.date === date; });
+    if (!day) return false;
+    return V.keptPids(day).length > 0 && !String(day.title || '').trim();
   }
 
   /** 배치가 끝난 뒤에도 표지 장소·목차 소개글이 비어 있으면 한 번 더 묻는다 (1회차·2회차 공통, 직접 적은 값은 절대 덮지 않음).
@@ -658,31 +680,37 @@
   }
 
   /** AI 결과를 여행에 반영한다.
-      - 1회차(dedup): 중복 분류 + 캡션·장소·제목·날짜·표지·표지 장소·목차 소개글. 수동 잠금(p.manual)은 절대 바꾸지 않는다
-      - 2회차+(captions): p.removed·p.manual 은 손대지 않고 캡션만 다시 쓰고, 빈 장소·날짜 노트·표지 장소·소개글만 채운다 */
+      - organize (✨ AI로 정리): 중복 분류 + 캡션(+이미 있으면 유지) + 비어 있고 직접 고치지 않은 제목·부제·표지·날짜 제목·날짜 노트·표지 장소·목차 소개글·장소 다듬기.
+        수동 빼기(p.manual === 'out')는 다시 분류하지 않고, 살리기(manual === 'keep')는 중복이어도 남긴다.
+      - captions (💬 캡션 채우기): p.removed·p.manual 은 손대지 않고, 빈 캡션만 채우며 이미 있는 캡션(직접 고친 것 포함)은 건드리지 않는다.
+        빈 표지 장소·목차 소개글·에디터스 노트만 보충한다 */
   function applyJob(trip, job) {
     const acc = job.acc || {};
-    const captionsOnly = job.mode === 'captions';
+    const captionsOnly = normMode(job.mode) === 'captions';
     const photos = V.tripPhotos(trip);
     if (!captionsOnly) {
-      // 최종 안전장치 — 살리기·빼기 표시를 뺀 사진이 거의 전부 '중복'이면(한 번에 여행이 통째로 비는 사고) 중복 제외를 무시한다
+      // 최종 안전장치 — 수동 빼기·살리기를 뺀 사진이 거의 전부 '중복'이면(한 번에 여행이 통째로 비는 사고) 중복 제외를 무시한다
       const dupRaw = new Set(acc.duplicates || []);
-      let aiDupCandidates = 0;
-      photos.forEach(function (p) { if (p.manual !== 'out' && p.manual !== 'keep' && dupRaw.has(idKey(p.id))) aiDupCandidates += 1; });
-      const dupGuardedAll = absurdDupCount(aiDupCandidates, photos.length);
+      let aiDupCandidates = 0, targetsN = 0;
+      photos.forEach(function (p) {
+        if (p.manual === 'out') return;
+        targetsN += 1;
+        if (p.manual !== 'keep' && dupRaw.has(idKey(p.id))) aiDupCandidates += 1;
+      });
+      const dupGuardedAll = absurdDupCount(aiDupCandidates, targetsN);
       const dupSet = dupGuardedAll ? new Set() : dupRaw;
       if (dupGuardedAll) {
         if (!acc.dupGuarded) acc.dupGuarded = 1;
         acc.dupGuardedIds = Math.max(acc.dupGuardedIds || 0, aiDupCandidates);
       }
       photos.forEach(function (p) {
-        if (p.manual === 'out') p.removed = 'manual';
+        if (p.manual === 'out') p.removed = 'manual';   // 직접 뺀 사진은 AI 가 다시 분류하지 못한다
         else if (p.manual === 'keep') p.removed = null;
         else p.removed = dupSet.has(idKey(p.id)) ? 'ai' : null;
         V.markDirtyPhoto(p);
       });
     }
-    let captionsN = 0;
+    let captionsN = 0, captionsFilled = 0;
     let missingCaps = 0;
     photos.forEach(function (p) {
       if (p.removed) return;
@@ -692,9 +720,14 @@
         captionsN += 1;
         return;
       }
-      if (c) {
+      const had = String(p.caption || '').trim();
+      // captions 모드는 이미 채워진 캡션(AI 가 쓴 것 포함)을 덮지 않고 빈 캡션만 채운다
+      if (c && !(captionsOnly && had)) {
         const next = String(c).slice(0, 140);
         if (p.caption !== next) { p.caption = next; V.markDirtyPhoto(p); }
+        captionsN += 1;
+        captionsFilled += 1;
+      } else if (had) {
         captionsN += 1;
       }
       if (!String(p.caption || '').trim()) missingCaps += 1;
@@ -713,22 +746,22 @@
         placesN += 1;
       });
     }
-    // 여행 제목·부제는 1회차에만
+    // 여행 제목·부제 — organize 에서, 비어 있을 때만 (직접 바꾼 제목·부제는 그대로)
     if (!captionsOnly) {
-      if (acc.title) trip.title = acc.title;
-      if (acc.subtitle) trip.subtitle = acc.subtitle;
+      if (acc.title && needsTitle(trip)) trip.title = acc.title;
+      if (acc.subtitle && needsSubtitle(trip)) trip.subtitle = acc.subtitle;
     }
     let noteN = 0, titleN = 0;
     trip.days.forEach(function (day) {
       const t = !captionsOnly && acc.dayTitles && acc.dayTitles[day.date];
-      if (t) { day.title = t.slice(0, 90); titleN += 1; }
+      if (t && !String(day.title || '').trim()) { day.title = t.slice(0, 90); titleN += 1; }
       const n = acc.dayNotes && acc.dayNotes[day.date];
-      if (n) { day.note = n.slice(0, 240); noteN += 1; }
+      if (n && !String(day.note || '').trim()) { day.note = n.slice(0, 240); noteN += 1; }
     });
     const daysMissingNote = trip.days.filter(function (d) {
       return V.keptPids(d).length > 0 && !String(d.note || '').trim();
     }).length;
-    // 표지 장소(city) · 목차 소개글(intro) — 비어 있고 직접 적은 값이 아니면 채운다 (1회차·2회차 공통)
+    // 표지 장소(city) · 목차 소개글(intro) — 비어 있고 직접 적은 값이 아니면 채운다 (두 모드 공통)
     let coverPlaceFilled = 0, introFilled = 0, coverFromGps = 0;
     if (acc.coverPlace && needsCoverPlace(trip)) { trip.city = String(acc.coverPlace).slice(0, 60); trip.cityAuto = false; coverPlaceFilled = 1; }
     if (acc.intro && needsIntro(trip)) { trip.intro = String(acc.intro).slice(0, 400); introFilled = 1; }
@@ -738,30 +771,27 @@
       const fb = V.cityFromPlaces(trip);
       if (fb) { trip.city = fb; trip.cityAuto = true; coverFromGps = 1; }
     }
-    // 표지 — 1회차에만 AI가 고른 컷. 2회차는 표지를 건드리지 않는다
-    if (!captionsOnly) {
+    // 표지 — organize 에서, 표지가 비었거나 빠진 사진일 때만 AI 가 고른 컷 (직접 '표지 지정'한 표지는 유지)
+    if (!captionsOnly && needsCover(trip)) {
       let coverOk = false;
       if (acc.cover) {
         const cp = V.state.photos.get(acc.cover);
         if (cp && !cp.removed) { trip.coverPhotoId = cp.id; coverOk = true; }
       }
       if (!coverOk) {
-        const cur = trip.coverPhotoId ? V.state.photos.get(trip.coverPhotoId) : null;
-        if (!(cur && !cur.removed)) {
-          const kept = photos.filter(function (p) { return !p.removed; });
-          const land = kept.find(function (p) { return (p.w || 1) >= (p.h || 1); });
-          trip.coverPhotoId = land ? land.id : (kept[0] ? kept[0].id : null);
-        }
+        const kept = photos.filter(function (p) { return !p.removed; });
+        const land = kept.find(function (p) { return (p.w || 1) >= (p.h || 1); });
+        trip.coverPhotoId = land ? land.id : (kept[0] ? kept[0].id : null);
       }
     }
     const out = photos.filter(function (p) { return p.removed; });
     const prevAi = (trip.ai && typeof trip.ai === 'object') ? trip.ai : {};
     const now = Date.now();
     const ai = {
-      at: now, model: acc.usedModel || config().model, mode: captionsOnly ? 'captions' : 'dedup',
+      at: now, model: acc.usedModel || config().model, mode: captionsOnly ? 'captions' : 'organize',
       dedupDone: true, dedupAt: captionsOnly ? (prevAi.dedupAt || prevAi.at || now) : now,
       total: photos.length, kept: photos.length - out.length, duplicates: out.filter(function (p) { return p.removed === 'ai'; }).length,
-      captions: captionsN, captionTotal: photos.length - out.length, missingCaptions: missingCaps,
+      captions: captionsN, captionsFilled: captionsFilled, captionTotal: photos.length - out.length, missingCaptions: missingCaps,
       dayNotes: noteN, dayTitles: titleN, daysMissingNote: daysMissingNote, batches: job.totalBatches || 0,
       manualOut: out.filter(function (p) { return p.removed === 'manual'; }).length,
       places: placesN, dupGuarded: acc.dupGuarded || 0, dupGuardedIds: acc.dupGuardedIds || 0,
@@ -792,8 +822,8 @@
 
   async function executeJob(trip, job) {
     const state = V.state;
-    const captionsOnly = job.mode === 'captions';
-    const mode = captionsOnly ? 'captions' : 'dedup';
+    const captionsOnly = normMode(job.mode) === 'captions';
+    const mode = captionsOnly ? 'captions' : 'organize';
     const bs = job.batchSize || BATCH_SIZE;
     const ids = job.photoIds.filter(function (id) { return state.photos.get(id); });
     const batches = u.chunk(ids, bs);
@@ -817,9 +847,9 @@
       }
       if (!imgParts.size) throw { code: 'no_thumbs' };
 
-      // 2) 배치 호출 — 1회차는 중복 분류+전체 편집, 2회차+는 캡션만
-      note(label + (captionsOnly ? ' · AI가 캡션을 다시 쓰는 중…' : ' · AI가 중복·연속촬영 컷을 가려내고 캡션을 쓰는 중…'), false);
-      if (V.aiUI) V.aiUI.button((captionsOnly ? '✨ 캡션 쓰는 중 (' : '✨ AI 정리 중 (') + (bi + 1) + '/' + batches.length + ')…', true);
+      // 2) 배치 호출 — organize 는 중복 분류+전체 편집, captions 는 빈 캡션만 (duplicates 를 묻지 않는다)
+      note(label + (captionsOnly ? ' · AI가 빈 캡션을 쓰는 중…' : ' · AI가 중복·연속촬영 컷을 가려내고 캡션을 쓰는 중…'), false);
+      if (V.aiUI) V.aiUI.button((captionsOnly ? '💬 캡션 쓰는 중 (' : '✨ AI 정리 중 (') + (bi + 1) + '/' + batches.length + ')…', true);
       await u.nextFrame();
       const need = {
         days: captionsOnly ? uniqueDates(list).filter(function (d) { return !acc.dayNotes[d] && dayNeedsNote(trip, d); }) : [],
@@ -858,7 +888,93 @@
     return summary;
   }
 
-  async function startOrResume() {
+  /* ---------- 두 모드의 대상 목록과 보조 호출 ---------- */
+  /** ✨ AI로 정리 대상 — 수동 빼기(manual === 'out') 사진은 다시 보내지 않는다 (AI 가 재분류 못함) */
+  function organizeTargets(photos) {
+    return photos.filter(function (p) { return p.manual !== 'out'; });
+  }
+  /** 💬 캡션 채우기 대상 — 유지 중인 사진 중 캡션이 비어 있고 직접 적지 않은 사진만 */
+  function captionTargets(photos) {
+    return photos.filter(function (p) { return !p.removed && p.captionEdited !== true && !String(p.caption || '').trim(); });
+  }
+  function missingNoteDates(trip) {
+    return ((trip && trip.days) || []).filter(function (d) {
+      return V.keptPids(d).length > 0 && !String(d.note || '').trim();
+    }).map(function (d) { return d.date; });
+  }
+  /** 날짜별 보조 노트 요청 데이터 */
+  function dayItems(trip, dates, list, acc) {
+    return dates.map(function (date) {
+      const ps = (list || V.tripPhotos(trip)).filter(function (p) { return p.date === date && !p.removed; });
+      const item = { date: date, photos: ps.length };
+      const day = (trip.days || []).find(function (d) { return d.date === date; });
+      if (day && day.title) item.title = day.title;
+      if (day && day.note) item.note = String(day.note).slice(0, 80);
+      const places = [];
+      ps.forEach(function (p) { const pl = String(p.place || '').trim(); if (pl && places.indexOf(pl) < 0) places.push(pl); });
+      if (places.length) item.places = places.slice(0, 4);
+      if (acc) {
+        const caps = ps.map(function (p) { return (acc.captions && acc.captions[idKey(p.id)]) || ''; }).filter(Boolean).slice(0, 5);
+        if (caps.length) item.captions = caps;
+      }
+      return item;
+    });
+  }
+  /** 빈 에디터스 노트만 보조 호출로 채운다 (💬 캡션 채우기 — 보낼 빈 캡션이 없을 때) */
+  async function fillDayNotes(trip, acc, dates) {
+    if (!dates || !dates.length) return;
+    note('빈 에디터스 노트 ' + dates.length + '일을 쓰는 중…', false);
+    await u.nextFrame();
+    const opts = { timeout: 120000 };
+    try {
+      const aux = await json([{ text: notesPrompt(dayItems(trip, dates, null, null), false) }], opts);
+      if (opts.usedModel) acc.usedModel = opts.usedModel;
+      const dn = dayMap(aux && (aux.dayNotes != null ? aux.dayNotes : aux.day_notes), dates);
+      Object.keys(dn).forEach(function (d) { if (!acc.dayNotes[d]) acc.dayNotes[d] = dn[d]; });
+    } catch (e) { acc.auxErrors = (acc.auxErrors || 0) + 1; }
+  }
+
+  /** 💬 캡션 채우기 — 빈 캡션이 하나도 없을 때: 배치 호출 없이 빈 표지 장소·목차 소개글·에디터스 노트만 보조 호출로 채운다 */
+  async function fillBlankCopyOnly(trip, toastMsg) {
+    const missingDays = missingNoteDates(trip);
+    const needCover = needsCoverPlace(trip);
+    const needIntro = needsIntro(trip);
+    const parts = [needCover ? '표지 장소' : '', needIntro ? '목차 소개글' : '', missingDays.length ? '에디터스 노트 ' + missingDays.length + '일' : ''].filter(Boolean);
+    const head = toastMsg || '모든 사진에 캡션이 있어요';
+    if (!parts.length) {
+      note(head + ' — 채울 빈 글도 없어요.', false);
+      if (V.toast) V.toast(head);
+      return;
+    }
+    busy = true;
+    if (V.aiUI && V.aiUI.setMode) V.aiUI.setMode('captions');
+    button('💬 빈 글 채우는 중…', true);
+    if (V.aiUI && V.aiUI.render) V.aiUI.render();
+    note(head + ' — 빈 ' + parts.join(' · ') + '만 채우는 중…', false);
+    if (V.toast) V.toast(head + ' — 빈 글만 채워요');
+    const acc = newAcc();
+    try {
+      if (missingDays.length) await fillDayNotes(trip, acc, missingDays);
+      await retryTripCopy(trip, acc);
+      const summary = applyJob(trip, { mode: 'captions', acc: acc, totalBatches: 0 });
+      await V.saveNow();
+      busy = false;
+      if (V.renderBook) V.renderBook();
+      if (V.aiUI && V.aiUI.render) V.aiUI.render();
+      const copyNote = (summary.coverPlace ? ' · 표지 장소' : '') + (summary.intro ? ' · 목차 소개글' : '');
+      const dn = summary.dayNotes ? ' · 에디터스 노트 ' + summary.dayNotes + '일' : '';
+      note('✨ ' + head + ' · 빈 글을 채웠어요' + dn + copyNote, false);
+      if (V.toast) V.toast(head + ' · 빈 글을 채웠어요' + dn + copyNote);
+    } catch (e) {
+      busy = false;
+      if (V.aiUI && V.aiUI.render) V.aiUI.render();
+      note('빈 글을 채우다 멈췄어요 — ' + errorText(e), true);
+      if (V.toast) V.toast('빈 글을 채우지 못했어요');
+    }
+  }
+
+  /** mode: 'organize'(✨ AI로 정리) | 'captions'(💬 캡션 채우기). 인자가 없으면 진행 중인 trip.aiJob 의 모드로 이어서 완료 */
+  async function startOrResume(mode) {
     const state = V.state, trip = state.trip;
     if (!trip || busy) return;
     if (!ready()) {
@@ -868,35 +984,48 @@
     }
     const photos = allPhotosByTime(trip);
     if (!photos.length) { note('먼저 사진을 불러와 주세요.', true); return; }
-    // 1회차(중복 분류)를 마친 여행은 이제 캡션만 다시 쓴다 — 진행 중인 작업이 있으면 그 작업의 모드를 그대로 이어 간다
-    const captionsOnly = !trip.aiJob && isDedupDone(trip);
-    const startList = captionsOnly ? photos.filter(function (p) { return !p.removed; }) : photos;
-    if (!trip.aiJob && !startList.length) {
-      note('캡션을 다시 쓸 사진이 없어요 — 제외된 사진은 「사진 관리 → 제외됨」에서 살리기로 되돌릴 수 있어요.', true);
-      return;
+
+    // 진행 중이던 작업(trip.aiJob)이 있으면 눌렀던 모드 그대로 이어서 완료한다 — 새 모드로 갈아타지 않는다
+    const resuming = !!(trip.aiJob && typeof trip.aiJob === 'object');
+    const jobMode = resuming ? normMode(trip.aiJob.mode) : normMode(mode);
+    const captionsOnly = jobMode === 'captions';
+
+    if (!resuming) {
+      if (captionsOnly) {
+        // 💬 캡션 채우기 — 빈 캡션 사진만 보낸다. 빈 캡션이 없으면 보조 호출로 빈 글만 채운다
+        if (!captionTargets(photos).length) { await fillBlankCopyOnly(trip, '모든 사진에 캡션이 있어요'); return; }
+      } else if (!organizeTargets(photos).length) {
+        // ✨ AI로 정리 — 수동 빼기 사진을 뺀 유지 대상 전체
+        note('정리할 사진이 없어요 — 모두 직접 빼기한 사진이에요. 「제외됨」에서 살리기로 되돌릴 수 있어요.', true);
+        return;
+      }
     }
 
     busy = true;
-    button(captionsOnly ? '✨ 캡션 준비 중…' : '✨ AI 정리 준비 중…', true);
+    if (V.aiUI && V.aiUI.setMode) V.aiUI.setMode(jobMode);
+    button(captionsOnly ? '💬 캡션 준비 중…' : '✨ AI 정리 준비 중…', true);
     if (V.aiUI && V.aiUI.render) V.aiUI.render();
-    note(captionsOnly ? '캡션을 다시 쓰도록 준비하고 있어요…' : 'AI 정리를 준비하고 있어요…', false);
+    note(captionsOnly ? (resuming ? '캡션 채우기를 이어서 준비하고 있어요…' : '빈 캡션을 채우도록 준비하고 있어요…')
+      : (resuming ? 'AI 정리를 이어서 준비하고 있어요…' : 'AI 정리를 준비하고 있어요…'), false);
 
     let ai = null, err = null;
     try {
       let job = trip.aiJob;
       if (!job) {
-        const ids = startList.map(function (p) { return p.id; });
+        const ids = (captionsOnly ? captionTargets(photos) : organizeTargets(photos)).map(function (p) { return p.id; });
         job = {
           startedAt: Date.now(), updatedAt: Date.now(), batchSize: BATCH_SIZE,
-          mode: captionsOnly ? 'captions' : 'dedup',
+          mode: jobMode,
           totalBatches: Math.ceil(ids.length / BATCH_SIZE), doneBatches: 0,
           photoIds: ids, model: config().model, acc: newAcc()
         };
         trip.aiJob = job;
         await V.saveNow();
+      } else {
+        job.mode = normMode(job.mode);   // 예전(v16 이하) 체크포인트의 'dedup' → 'organize'
       }
       if (!job.acc || typeof job.acc !== 'object') job.acc = newAcc();
-      if (!Array.isArray(job.photoIds) || !job.photoIds.length) job.photoIds = (job.mode === 'captions' ? photos.filter(function (p) { return !p.removed; }) : photos).map(function (p) { return p.id; });
+      if (!Array.isArray(job.photoIds) || !job.photoIds.length) job.photoIds = (captionsOnly ? captionTargets(photos) : organizeTargets(photos)).map(function (p) { return p.id; });
       if (!job.acc.captions) job.acc.captions = {};
       if (!job.acc.dayTitles) job.acc.dayTitles = {};
       if (!job.acc.dayNotes) job.acc.dayNotes = {};
@@ -922,7 +1051,7 @@
     if (err) {
       const done = (job && job.doneBatches) || 0, total = (job && job.totalBatches) || 1;
       const code = (err && err.code) || 'failed';
-      const what = (job && job.mode === 'captions') ? '캡션 쓰기' : 'AI 정리';
+      const what = (job && normMode(job.mode) === 'captions') ? '캡션 채우기' : 'AI 정리';
       const reason = (code === 'no_thumbs')
         ? '사진 썸네일을 읽지 못했어요 — Worker 주소가 올바른지 확인해 주세요.'
         : what + '를 멈췄어요 — ' + errorText(err);
@@ -935,21 +1064,22 @@
     // 완료 — 거짓 성공 방지: 빈 캡션·빈 노트가 남아 있으면 성공이라고 말하지 않는다
     const guardNote = ai.dupGuarded ? (' · ⚠ 과잉 중복 응답 ' + ai.dupGuarded + '배치는 빼지 않고 모두 남겼어요') : '';
     const copyNote = (ai.coverPlace ? ' · 표지 장소' : '') + (ai.intro ? ' · 목차 소개글' : '');
+    const notesPart = ai.dayNotes ? ' · 에디터스 노트 ' + ai.dayNotes + '일' : '';
     if (ai.mode === 'captions') {
       if (ai.missingCaptions === 0 && ai.daysMissingNote === 0) {
-        note('✨ 캡션 ' + ai.captions + '장을 다시 썼어요 · 빼기·살리기와 중복 분류는 그대로 · 에디터스 노트 ' + ai.dayNotes + '일' + (ai.places ? ' · 장소 ' + ai.places + '곳' : '') + copyNote, false);
-        if (V.toast) V.toast('✨ 캡션 ' + ai.captions + '장을 다시 썼어요 — 빼기·살리기는 그대로예요');
+        note('✨ 빈 캡션 ' + ai.captionsFilled + '장을 채웠어요 · 빼기·살리기와 중복 분류는 그대로' + notesPart + (ai.places ? ' · 장소 ' + ai.places + '곳' : '') + copyNote, false);
+        if (V.toast) V.toast('💬 빈 캡션 ' + ai.captionsFilled + '장을 채웠어요 — 빼기·살리기는 그대로예요');
       } else {
         const bits = [];
         if (ai.missingCaptions) bits.push('캡션 ' + ai.missingCaptions + '장');
         if (ai.daysMissingNote) bits.push('에디터스 노트 ' + ai.daysMissingNote + '일');
-        note('⚠️ 캡션 쓰기는 끝났지만 ' + bits.join(' · ') + '이 비어 있어요 — 다시 누르면 빈 곳을 채웁니다.', true);
+        note('⚠️ 캡션 채우기는 끝났지만 ' + bits.join(' · ') + '이 비어 있어요 — 다시 누르면 빈 곳을 채웁니다.', true);
         if (V.toast) V.toast('캡션이 일부 비어 있어요 — 다시 누르면 채워요');
       }
       return;
     }
     if (ai.missingCaptions === 0 && ai.daysMissingNote === 0) {
-      note('✨ AI가 중복 ' + ai.duplicates + '장만 빼고 ' + ai.kept + '장을 남겼어요 · 캡션 ' + ai.captions + '장 · 에디터스 노트 ' + ai.dayNotes + '일' + (ai.places ? ' · 장소 ' + ai.places + '곳' : '') + copyNote + guardNote, false);
+      note('✨ AI가 중복 ' + ai.duplicates + '장만 빼고 ' + ai.kept + '장을 남겼어요 · 캡션 ' + ai.captions + '장' + notesPart + (ai.places ? ' · 장소 ' + ai.places + '곳' : '') + copyNote + guardNote, false);
       if (V.toast) V.toast('✨ AI가 중복 ' + ai.duplicates + '장을 빼고 ' + ai.kept + '장의 저널을 썼어요');
     } else {
       const bits = [];
@@ -960,13 +1090,13 @@
     }
   }
 
-  /** 지금 버튼이 보여야 할 상태 — 진행 중인 작업이 있으면 이어하기 */
+  /** 진행 중인 체크포인트가 있으면 이어하기 상태 — mode 는 저장된 작업의 원래 모드 */
   function jobState(trip) {
     const job = trip && trip.aiJob;
     if (!job) return null;
     const done = job.doneBatches || 0;
     const total = job.totalBatches || Math.ceil((job.photoIds || []).length / (job.batchSize || BATCH_SIZE)) || 1;
-    return { done: done, total: total, resumable: done < total || done > 0, mode: job.mode === 'captions' ? 'captions' : 'dedup' };
+    return { done: done, total: total, resumable: done < total || done > 0, mode: normMode(job.mode) };
   }
 
   const api = {
@@ -977,7 +1107,9 @@
     cleanPlace: cleanPlace, placeMap: placeMap, isKeptByAi: isKeptByAi, absurdDupCount: absurdDupCount,
     tripCopyFrom: tripCopyFrom, normKey: normKey,
     mergeBatch: mergeBatch, retryMissing: retryMissing, retryTripCopy: retryTripCopy, applyJob: applyJob,
-    isDedupDone: isDedupDone, needsIntro: needsIntro, needsCoverPlace: needsCoverPlace, dayNeedsNote: dayNeedsNote,
+    normMode: normMode, needsTitle: needsTitle, needsSubtitle: needsSubtitle, needsCover: needsCover,
+    needsIntro: needsIntro, needsCoverPlace: needsCoverPlace, dayNeedsNote: dayNeedsNote, dayNeedsTitle: dayNeedsTitle,
+    organizeTargets: organizeTargets, captionTargets: captionTargets, missingNoteDates: missingNoteDates,
     batchPrompt: batchPrompt, captionOnlyPrompt: captionOnlyPrompt, tripCopyPrompt: tripCopyPrompt,
     captionPrompt: captionPrompt, notesPrompt: notesPrompt, metaLine: metaLine,
     allPhotosByTime: allPhotosByTime, startOrResume: startOrResume, isBusy: isBusy, jobState: jobState
