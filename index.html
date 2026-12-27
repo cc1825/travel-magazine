@@ -65,13 +65,19 @@
       <div class="ps-body">
         <div class="ps-meta">
           <span id="psIndex">PHOTO 01</span>
-          <span class="ps-gps-wrap">
-            <span id="psGps"></span>
-            <button id="psPinOpen" class="ps-pin-open" type="button">📍 핀 찍기</button>
-          </span>
+          <span id="psGps"></span>
         </div>
+        <!-- 위치·장소 편집 — GPS 가 있든 없든 같은 지도(#pinSheet)에서 핀을 고르고 장소 이름을 고친다 -->
+        <button id="psPinOpen" class="ps-map-card" type="button" aria-label="지도에서 위치와 장소 편집">
+          <span class="ps-map-card-ico" aria-hidden="true">📍</span>
+          <span class="ps-map-card-body">
+            <span class="ps-map-card-title">지도에서 위치·장소 편집</span>
+            <span class="ps-map-card-sub" id="psMapSub">지도를 눌러 핀을 옮기고 장소 이름을 골라요</span>
+          </span>
+          <span class="ps-map-card-go" aria-hidden="true">›</span>
+        </button>
         <div class="ps-pin" id="psPin" hidden>
-          <label class="field"><span>이 사진에는 위치(GPS)가 없어요 — 앱 안 지도에서 핀을 찍거나, 좌표를 직접 넣어도 돼요</span>
+          <label class="field"><span>GPS가 없어요 — 위 지도에서 핀을 찍거나, 좌표를 직접 넣어도 돼요</span>
             <span class="ps-pin-row">
               <input id="psLatLng" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="위도, 경도  예: 40.1421, 94.6620">
               <button id="psPinApply" class="chip-btn" type="button">좌표 적용</button>
@@ -96,13 +102,13 @@
     </div>
   </div>
 
-  <!-- 지도 핀 찍기 시트 — 앱 안 Leaflet 지도 (외부 지도 앱 링크 없음) -->
+  <!-- 지도 핀 찍기 시트 — 앱 안 Leaflet 지도 (외부 지도 앱 링크 없음) · GPS 유무와 무관하게 위치·장소 편집 -->
   <div class="sheet-backdrop" id="pinSheet" hidden>
-    <div class="sheet pin-sheet" role="dialog" aria-modal="true" aria-label="지도에서 위치 정하기">
+    <div class="sheet pin-sheet" role="dialog" aria-modal="true" aria-label="지도에서 위치·장소 편집">
       <button class="sheet-close" data-close="pinSheet" type="button" aria-label="닫기">×</button>
       <div class="pin-head">
         <p class="kicker">DROP A PIN</p>
-        <h2 class="pin-title serif">지도에서 위치 정하기</h2>
+        <h2 class="pin-title serif">지도에서 위치·장소 편집</h2>
         <p class="pin-sub" id="pinSub">—</p>
       </div>
       <div class="pin-search-row">

@@ -172,6 +172,37 @@
     s = s.replace(/^[\s"'`“”‘’]+|[\s"'`“”‘’]+$/g, '');
     return s;
   }
+  /** 키 이름 비교용 — 대소문자·밑줄·공백·하이픈을 무시한다 (coverPlace = cover_place = Cover Place = coverplace) */
+  function normKey(k) { return String(k == null ? '' : k).toLowerCase().replace(/[\s_\-]+/g, ''); }
+  /** 객체에서 이름이 맞는 첫 값을 꺼낸다 */
+  function pickBy(obj, names) {
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return undefined;
+    const want = names.map(normKey);
+    const keys = Object.keys(obj);
+    for (let i = 0; i < keys.length; i += 1) {
+      if (want.indexOf(normKey(keys[i])) >= 0) return obj[keys[i]];
+    }
+    return undefined;
+  }
+  /** AI 응답에서 표지 장소(coverPlace)·목차 소개글(intro)을 뽑는다 —
+      키 대소문자·밑줄·배열·래퍼 객체(tripCopy 등)·'coverPlace:' 접두사 같은 변형을 모두 흡수한다 */
+  function tripCopyFrom(res) {
+    const out = { coverPlace: '', intro: '' };
+    if (!res || typeof res !== 'object') return out;
+    let src = Array.isArray(res) ? res[0] : res;
+    if (!src || typeof src !== 'object') return out;
+    const wrapKeys = ['tripCopy', 'trip_copy', 'tripcopy', 'tripInfo', 'trip_info', 'copy', 'intro_copy', 'trip', 'result', 'data'];
+    for (let i = 0; i < wrapKeys.length; i += 1) {
+      const w = pickBy(src, [wrapKeys[i]]);
+      if (w && typeof w === 'object' && !Array.isArray(w)) { src = Object.assign({}, w, src); break; }
+      if (Array.isArray(w) && w[0] && typeof w[0] === 'object') { src = Object.assign({}, w[0], src); break; }
+    }
+    const cp = cleanText(pickBy(src, ['coverPlace', 'cover_place', 'cover place', 'coverplace', 'city', 'coverCity', 'cover_city', 'region', 'placeName', 'place_name']));
+    const it = cleanText(pickBy(src, ['intro', 'tripIntro', 'trip_intro', 'tripintroduction', 'introduction', 'description', 'summary', 'overview', 'about']));
+    out.coverPlace = cp.replace(/\s+/g, ' ').trim().slice(0, 60);
+    out.intro = it.replace(/\s+/g, ' ').trim().slice(0, 400);
+    return out;
+  }
   /** captions 가 객체·배열·키 접두사 변형이어도 id(소문자)→캡션 Map */
   function captionMap(raw) {
     const map = new Map();
@@ -335,10 +366,11 @@
       'You are the photo editor of a warm editorial travel magazine (Kinfolk / Cereal mood).',
       'Write the missing whole-trip copy for this travel journal from the trip data below (JSON line).',
       JSON.stringify(info),
-      needCover ? '- "coverPlace": a short Korean line naming the city / region(s) of the trip for the cover PLACE line (for example "상하이 · 항저우", <= 30 characters, no country name, no emoji).' : '',
-      needIntro ? '- "intro": 2-3 warm, evocative Korean sentences introducing the whole trip for the table of contents (<= 220 characters, no emoji, no quotes).' : '',
+      'The "places" names were filled automatically from GPS and look like "English name · 中文 name" — use them to work out which city / region in China (or other country) the trip was in.',
+      needCover ? '- "coverPlace": a short KOREAN line naming the city / region(s) of the trip for the cover PLACE line, e.g. "상하이 · 항저우", "후저우 · 창싱", "제주" (translate Chinese place names into Korean; <= 30 characters, no country name, no emoji, no quotes).' : '',
+      needIntro ? '- "intro": 2-3 warm, evocative KOREAN sentences introducing the whole trip for the table of contents (<= 220 characters, no emoji, no quotes). Base it on the day titles, places and photo count above.' : '',
       'Return ONLY JSON in exactly this shape: {' + keys.join(',') + '}',
-      'No markdown, no commentary.'
+      'Use exactly these key names, no markdown, no commentary.'
     ].filter(Boolean).join('\n');
   }
 
@@ -504,14 +536,9 @@
       }
     }
     // 3) 표지 장소(city) · 목차 소개글(intro) — 맨 앞에 온 값을 쓴다 (1회차·2회차 공통)
-    if (!acc.coverPlace) {
-      const cp = cleanText(res.coverPlace != null ? res.coverPlace : (res.cover_place != null ? res.cover_place : res.city));
-      if (cp) acc.coverPlace = cp.slice(0, 60);
-    }
-    if (!acc.intro) {
-      const it = cleanText(res.intro != null ? res.intro : (res.tripIntro != null ? res.tripIntro : res.trip_intro));
-      if (it) acc.intro = it.slice(0, 400);
-    }
+    const copy = tripCopyFrom(res);
+    if (!acc.coverPlace && copy.coverPlace) acc.coverPlace = copy.coverPlace;
+    if (!acc.intro && copy.intro) acc.intro = copy.intro;
   }
 
   /** 빠진 캡션(이 배치의 남긴 사진 id만) · 빠진 날짜 제목/노트(이 배치에 나온 날짜만) → 보조 호출 1회씩 */
@@ -581,14 +608,19 @@
   /** 중복 분류(1회차)를 이미 마친 여행인지 — 2회차부터는 캡션만 다시 쓴다 */
   function isDedupDone(trip) { return !!(trip && trip.ai && trip.ai.dedupDone === true); }
   function needsIntro(trip) { return !String(trip.intro || '').trim() && trip.introEdited !== true; }
-  function needsCoverPlace(trip) { return !String(trip.city || '').trim() && trip.cityEdited !== true; }
+  /** 표지 장소가 아직 없거나 GPS 장소 이름으로 채운 임시값(cityAuto)이면 AI 가 채울 수 있다. 직접 적은 값(cityEdited)은 절대 덮지 않는다 */
+  function needsCoverPlace(trip) {
+    if (!trip || trip.cityEdited === true) return false;
+    return !String(trip.city || '').trim() || trip.cityAuto === true;
+  }
   function dayNeedsNote(trip, date) {
     const day = ((trip && trip.days) || []).find(function (d) { return d.date === date; });
     if (!day) return false;
     return V.keptPids(day).length > 0 && !String(day.note || '').trim();
   }
 
-  /** 배치가 끝난 뒤에도 표지 장소·목차 소개글이 비어 있으면 한 번만 더 묻는다 (1회차·2회차 공통, 직접 적은 값은 절대 덮지 않음) */
+  /** 배치가 끝난 뒤에도 표지 장소·목차 소개글이 비어 있으면 한 번 더 묻는다 (1회차·2회차 공통, 직접 적은 값은 절대 덮지 않음).
+      응답이 비거나 실패하면 한 번 더 시도한다 */
   async function retryTripCopy(trip, acc) {
     const needCover = !acc.coverPlace && needsCoverPlace(trip);
     const needIntro = !acc.intro && needsIntro(trip);
@@ -599,7 +631,7 @@
     V.tripPhotos(trip).forEach(function (p) {
       if (p.removed) return;
       const pl = String(p.place || '').trim();
-      if (pl && places.indexOf(pl) < 0 && places.length < 6) places.push(pl);
+      if (pl && places.indexOf(pl) < 0 && places.length < 8) places.push(pl);
     });
     const days = (trip.days || []).slice(0, 12).map(function (d) {
       const item = { date: d.date, photos: V.keptPids(d).length };
@@ -609,21 +641,20 @@
     });
     const info = { title: trip.title || '', subtitle: trip.subtitle || '', days: days };
     if (places.length) info.places = places;
-    const opts = { timeout: 60000 };
-    try {
-      const aux = await json([{ text: tripCopyPrompt(info, needCover, needIntro) }], opts);
+    const prompt = tripCopyPrompt(info, needCover, needIntro);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (attempt > 0) { await wait(600); note('표지 장소·목차 소개글을 한 번 더 요청하는 중…', false); }
+      const opts = { timeout: 60000 };
+      let aux = null;
+      try { aux = await json([{ text: prompt }], opts); }
+      catch (e) { acc.auxErrors = (acc.auxErrors || 0) + 1; return; }   // 연결·모델 오류는 json() 이 이미 재시도·예비 모델까지 마쳤다
       if (opts.usedModel) acc.usedModel = opts.usedModel;
-      if (aux && typeof aux === 'object') {
-        if (!acc.coverPlace) {
-          const cp = cleanText(aux.coverPlace != null ? aux.coverPlace : aux.cover_place);
-          if (cp) acc.coverPlace = cp.slice(0, 60);
-        }
-        if (!acc.intro) {
-          const it = cleanText(aux.intro != null ? aux.intro : (aux.tripIntro != null ? aux.tripIntro : aux.trip_intro));
-          if (it) acc.intro = it.slice(0, 400);
-        }
-      }
-    } catch (e) { acc.auxErrors = (acc.auxErrors || 0) + 1; }
+      const copy = tripCopyFrom(aux);
+      if (needCover && !acc.coverPlace && copy.coverPlace) acc.coverPlace = copy.coverPlace;
+      if (needIntro && !acc.intro && copy.intro) acc.intro = copy.intro;
+      // 응답은 왔는데 필요한 키가 비어 있을 때만 한 번 더 묻는다
+      if ((!needCover || acc.coverPlace) && (!needIntro || acc.intro)) return;
+    }
   }
 
   /** AI 결과를 여행에 반영한다.
@@ -698,9 +729,15 @@
       return V.keptPids(d).length > 0 && !String(d.note || '').trim();
     }).length;
     // 표지 장소(city) · 목차 소개글(intro) — 비어 있고 직접 적은 값이 아니면 채운다 (1회차·2회차 공통)
-    let coverPlaceFilled = 0, introFilled = 0;
-    if (acc.coverPlace && needsCoverPlace(trip)) { trip.city = String(acc.coverPlace).slice(0, 60); coverPlaceFilled = 1; }
+    let coverPlaceFilled = 0, introFilled = 0, coverFromGps = 0;
+    if (acc.coverPlace && needsCoverPlace(trip)) { trip.city = String(acc.coverPlace).slice(0, 60); trip.cityAuto = false; coverPlaceFilled = 1; }
     if (acc.intro && needsIntro(trip)) { trip.intro = String(acc.intro).slice(0, 400); introFilled = 1; }
+    // AI 도 coverPlace 를 주지 못했어도 GPS 장소 이름('English · 中文' 앞부분)으로 표지 장소 기본값을 채운다
+    // — 나중에 AI 가 제대로 된 도시명을 주면 cityAuto 임시값은 덮어쓴다. 직접 적은 값(cityEdited)은 그대로
+    if (needsCoverPlace(trip) && V.cityFromPlaces) {
+      const fb = V.cityFromPlaces(trip);
+      if (fb) { trip.city = fb; trip.cityAuto = true; coverFromGps = 1; }
+    }
     // 표지 — 1회차에만 AI가 고른 컷. 2회차는 표지를 건드리지 않는다
     if (!captionsOnly) {
       let coverOk = false;
@@ -728,7 +765,7 @@
       dayNotes: noteN, dayTitles: titleN, daysMissingNote: daysMissingNote, batches: job.totalBatches || 0,
       manualOut: out.filter(function (p) { return p.removed === 'manual'; }).length,
       places: placesN, dupGuarded: acc.dupGuarded || 0, dupGuardedIds: acc.dupGuardedIds || 0,
-      coverPlace: coverPlaceFilled, intro: introFilled
+      coverPlace: coverPlaceFilled || coverFromGps, coverPlaceFrom: coverPlaceFilled ? 'ai' : (coverFromGps ? 'gps' : ''), intro: introFilled
     };
     trip.ai = ai;
     trip.photoCount = photos.length - out.length; // 여행 목록(내 여행들)의 진짜 장수
@@ -938,6 +975,7 @@
     normModel: normModel, modelChain: modelChain, errorText: errorText, json: json,
     idRaw: idRaw, idKey: idKey, cleanText: cleanText, captionMap: captionMap, idList: idList, dayMap: dayMap,
     cleanPlace: cleanPlace, placeMap: placeMap, isKeptByAi: isKeptByAi, absurdDupCount: absurdDupCount,
+    tripCopyFrom: tripCopyFrom, normKey: normKey,
     mergeBatch: mergeBatch, retryMissing: retryMissing, retryTripCopy: retryTripCopy, applyJob: applyJob,
     isDedupDone: isDedupDone, needsIntro: needsIntro, needsCoverPlace: needsCoverPlace, dayNeedsNote: dayNeedsNote,
     batchPrompt: batchPrompt, captionOnlyPrompt: captionOnlyPrompt, tripCopyPrompt: tripCopyPrompt,

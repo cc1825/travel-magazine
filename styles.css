@@ -560,14 +560,22 @@ figure.photo.flash::after { content: ""; position: absolute; inset: 0; border: 2
 .ps-pin-row input { flex: 1; min-width: 0; }
 .ps-pin-row .chip-btn { flex: none; white-space: nowrap; }
 
-/* photo sheet — GPS 상태 옆의 앱 내 지도 핀 찍기 버튼 */
-.ps-gps-wrap { display: inline-flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px 8px; min-width: 0; }
-.ps-pin-open {
-  flex: none; height: 26px; padding: 0 10px; border-radius: 999px; border: 1px solid rgba(191, 91, 58, .42);
-  background: #fffdfa; color: var(--terra-deep); font-size: 10.5px; font-weight: 700; letter-spacing: .02em;
-  cursor: pointer; white-space: nowrap; transition: all .18s ease;
+/* photo sheet — 위치·장소를 지도에서 고르고 편집하는 카드 (GPS 유무와 무관하게 항상 보인다) */
+.ps-map-card {
+  display: flex; align-items: center; gap: 11px; width: 100%; text-align: left; cursor: pointer;
+  padding: 11px 13px; border: 1px solid rgba(191, 91, 58, .32); border-radius: 10px;
+  background: #fffdfa; color: var(--ink); transition: border-color .18s ease, background .18s ease;
 }
-.ps-pin-open:hover { background: var(--terra); border-color: var(--terra); color: #fff8ee; }
+.ps-map-card:hover { border-color: var(--terra); background: var(--paper-warm); }
+.ps-map-card:active { background: var(--paper-warm); }
+.ps-map-card-ico {
+  flex: none; width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 50%; background: var(--paper-warm); font-size: 15px;
+}
+.ps-map-card-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.ps-map-card-title { font-size: 13px; font-weight: 700; letter-spacing: -.005em; color: var(--ink); }
+.ps-map-card-sub { font-size: 10.5px; line-height: 1.4; color: var(--muted); }
+.ps-map-card-go { flex: none; font-size: 18px; line-height: 1; color: var(--terra); }
 
 /* ---------- 지도 핀 찍기 시트 (#pinSheet · 앱 내 Leaflet) ---------- */
 .pin-sheet {
@@ -924,10 +932,20 @@ figure.photo.flash::after { content: ""; position: absolute; inset: 0; border: 2
 }
 
 /* ==========================================================================
-   Print — A4 가로(Landscape) 2쪽 펼침면 매거진 (v13)
-   - 설계 단위는 가로 297 시트(mm). `--mm` = 100vw / 297 이므로
-     · @page size 를 지켜 주는 엔진(Chromium·Chrome PDF)에서는 정확히 297×208mm 그대로,
-     · @page size 를 무시하는 iOS Safari 인쇄 영역에서도 시트 전체가 인쇄 폭에 맞게 비례해 줄어든다.
+   Print — A4 가로(Landscape) 2쪽 펼침면 매거진 (v16)
+   - 설계 단위는 가로 297 시트(mm). 기본 `--mm` 은 1mm 다 (v13 의 100vw / 297 은
+     iOS Safari 인쇄 미리보기에서 100vw 가 A4 용지가 아니라 아이폰 뷰포트(≈390px)로 계산돼
+     종이 왼쪽 위에 40% 크기로 찍혔다 → v16 에서 mm 로 되돌림).
+   - 용지 방향·인쇄 여백은 브라우저가 정한다: 가로 용지(297mm)면 시트 297×208mm 가 꽉 차고,
+     세로 용지(210mm)거나 iOS Safari 처럼 @page size 를 무시하고 여백을 두는 인쇄에서도
+     용지 너비에 맞춰 비례해 들어가도록, 인쇄 컨테이너(#printRoot) 폭을 기준으로 한
+     컨테이너 단위(cqw)로 `--mm` 를 다시 계산한다 (`@supports` 미지원이면 1mm 그대로).
+     (orientation 미디어 쿼리는 쓰지 않는다 — Chromium 인쇄는 용지 방향과 무관하게 항상 portrait 로,
+      iOS Safari 는 폰 화면 방향으로 평가해서 가로 용지 인쇄를 다시 작게 만들 수 있다.)
+   - iOS Safari 인쇄는 반투명 그라디언트의 투명도를 잃고 불투명 단색으로 덮어 버린다
+     (가운데 접힘선이 진한 갈색 바, 표지 전체가 검은색으로 찍힌 원인). 그래서 인쇄 구역에는
+     그라디언트·반투명 색을 한 곳도 쓰지 않는다: --line/--line-soft 를 단색 hex 로 바꾸고
+     접힘선은 1px 단색 헤어라인, 표지 어둡게 덮는 pc-shade 는 인쇄하지 않으며 가독성은 text-shadow 로.
    - WebKit 인쇄의 빈 쪽·잘림 원인 제거: font-size:0, 펼침면 display:grid, break-inside:avoid,
      beforeprint DOM 변경. 펼침면은 표(table) 두 칸 + 고정 높이 안쪽 flex 열.
    ========================================================================== */
@@ -939,8 +957,19 @@ figure.photo.flash::after { content: ""; position: absolute; inset: 0; border: 2
   #app, .sheet-backdrop, .drop-overlay, .busy, .toast { display: none !important; }
   #printRoot {
     display: block !important; width: 100%; margin: 0; padding: 0;
-    --mm: calc(100vw / 297);
-    --pt: calc(var(--mm) * 0.352778);
+    --mm: 1mm;
+    --pt: 1pt;
+    /* 반투명 색도 인쇄 엔진에서 불투명하게 뭉개질 수 있어 인쇄용 선 색은 단색 hex 로 고정한다 */
+    --line: #dcdad5;
+    --line-soft: #e9e7e2;
+    container-type: inline-size;
+  }
+  /* 인쇄 용지 내용 폭(≈ #printRoot 폭)에 시트 297 단위를 맞춘다 — 가로 297mm·세로 210mm·여백이 있는 인쇄 모두 비례해 꽉 참 */
+  @supports (width: 1cqw) {
+    #printRoot {
+      --mm: min(1mm, calc(100cqw / 297));
+      --pt: calc(var(--mm) * 0.352778);
+    }
   }
   .print-page {
     width: calc(var(--mm)*297); height: calc(var(--mm)*208); box-sizing: border-box; position: relative; overflow: hidden; margin: 0;
@@ -953,9 +982,10 @@ figure.photo.flash::after { content: ""; position: absolute; inset: 0; border: 2
 
   /* ---------- 가로 2쪽 펼침면 공통 (표 두 칸 + 고정 높이 안쪽 열) ---------- */
   .ps-spread { display: table; table-layout: fixed; width: 100%; border-collapse: collapse; }
+  /* 가운데 책 접힘선 — 그라디언트·투명도 없이 아주 옅은 단색 헤어라인 하나만 (iOS 인쇄에서 갈색 바로 뭉개지지 않게) */
   .ps-gutter {
-    position: absolute; left: 50%; top: 0; bottom: 0; width: calc(var(--mm)*14); transform: translateX(-50%);
-    background: linear-gradient(90deg, rgba(60,45,30,0), rgba(60,45,30,.075) 50%, rgba(60,45,30,0)); pointer-events: none;
+    position: absolute; left: 50%; top: 0; bottom: 0; width: calc(var(--mm)*0.35); margin-left: calc(var(--mm)*-0.175);
+    background: #e6dfd2; pointer-events: none;
   }
   .ps-half { display: table-cell; width: 50%; vertical-align: top; box-sizing: border-box; padding: calc(var(--mm)*15) calc(var(--mm)*13) calc(var(--mm)*11); }
   .ps-left { padding-left: calc(var(--mm)*18); padding-right: calc(var(--mm)*12); }
@@ -966,17 +996,20 @@ figure.photo.flash::after { content: ""; position: absolute; inset: 0; border: 2
   .print-cover { padding: 0; color: var(--cream); background: #2e2a25; }
   .print-cover .pc-bg { position: absolute; inset: 0; }
   .print-cover .pc-bg img { width: 100%; height: 100%; object-fit: cover; display: block; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-  .print-cover .pc-shade { position: absolute; inset: 0; background: linear-gradient(180deg, rgba(20,15,10,.26) 0%, rgba(20,15,10,.02) 40%, rgba(18,13,9,.58) 100%); }
+  /* 표지 사진은 어둡게 덮지 않고 풀블리드로 선명하게 — 예전 .pc-shade 그라디언트는 iOS 인쇄에서 새까맣게 덮였다 */
+  .print-cover .pc-shade { display: none; }
   .print-cover.no-photo { background: var(--paper-warm); color: var(--ink); }
-  .print-cover.no-photo .pc-shade { display: none; }
-  .print-cover.no-photo .pc-kicker { color: var(--terra); opacity: 1; }
+  .print-cover.no-photo .pc-kicker { color: var(--terra); }
+  .print-cover.no-photo .pc-foot span b { color: var(--muted); }
   .print-cover.no-photo .pc-foot { border-top-color: var(--line); }
   .print-cover .pc-content { position: relative; z-index: 1; height: calc(var(--mm)*208); box-sizing: border-box; display: flex; flex-direction: column; padding: calc(var(--mm)*18) calc(var(--mm)*20) calc(var(--mm)*13); }
-  .pc-kicker { font-size: calc(var(--pt)*8.5); letter-spacing: .3em; text-transform: uppercase; opacity: .85; }
+  /* 사진 위 흰 글씨 가독성 — 배경·불투명도 없이 은은한 그림자만 */
+  .print-cover:not(.no-photo) .pc-content { text-shadow: 0 1px 3px #1a1510, 0 2px 18px #1a1510; }
+  .pc-kicker { font-size: calc(var(--pt)*8.5); letter-spacing: .3em; text-transform: uppercase; color: #e3dccf; }
   .pc-title { margin: auto 0 0; font-family: var(--serif); font-weight: 600; font-size: calc(var(--pt)*58); line-height: .92; letter-spacing: -.01em; max-width: 18ch; }
   .pc-sub { font-family: var(--serif); font-style: italic; font-size: calc(var(--pt)*15); margin-top: calc(var(--mm)*4); }
-  .pc-foot { margin-top: calc(var(--mm)*6); padding-top: calc(var(--mm)*3.5); border-top: 1px solid rgba(255,250,240,.4); display: flex; gap: calc(var(--mm)*12); font-size: calc(var(--pt)*9); }
-  .pc-foot span b { display: block; font-size: calc(var(--pt)*7); letter-spacing: .2em; opacity: .7; margin-bottom: calc(var(--mm)*1); font-weight: 700; }
+  .pc-foot { margin-top: calc(var(--mm)*6); padding-top: calc(var(--mm)*3.5); border-top: 1px solid #857f77; display: flex; gap: calc(var(--mm)*12); font-size: calc(var(--pt)*9); }
+  .pc-foot span b { display: block; font-size: calc(var(--pt)*7); letter-spacing: .2em; color: #cfc8bb; margin-bottom: calc(var(--mm)*1); font-weight: 700; }
 
   /* ---------- 공통 타이포 ---------- */
   .print-eyebrow { font-size: calc(var(--pt)*7.5); font-weight: 700; letter-spacing: .3em; color: var(--terra); text-transform: uppercase; margin: 0; flex: none; }

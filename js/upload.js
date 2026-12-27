@@ -741,6 +741,7 @@
       }
     } catch (e) { /* 위치 이름은 조용히 포기 — AI 보완·직접 입력이 있다 */ }
     finally { geoBusy = false; }
+    if (filled > 0 && V.cityAutoRefresh) { try { V.cityAutoRefresh(); } catch (e) {} }
     if (filled > 0 && V.toast) V.toast('📍 ' + filled + '장의 장소 이름을 채웠어요');
     return filled;
   }

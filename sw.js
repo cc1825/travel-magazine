@@ -1,5 +1,5 @@
-/* Voyage · 여행 매거진 — offline app-shell cache (v15: 같은 곳 50m 실제 거리 묶기 · AI 1회차 중복 분류/2회차+ 캡션만 · 빼기·살리기 불변 · 표지 장소·목차 소개글 자동 작성 · 50m 격자·zoom 18 역지오코딩 · AI 구체적 스팟 장소 다듬기) */
-const CACHE = 'voyage-shell-v15';
+/* Voyage · 여행 매거진 — offline app-shell cache (v16: 인쇄 치수 mm 복원 · 인쇄에서 rgba 그라디언트 제거(접힘선 헤어라인·표지 pc-shade 없음) · 표지 장소 GPS 임시값·소개글 보조 호출 재시도) */
+const CACHE = 'voyage-shell-v16';
 const SHELL = [
   './',
   './index.html',

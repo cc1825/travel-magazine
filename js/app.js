@@ -63,7 +63,7 @@
   const photoSheet = $('#photoSheet'), librarySheet = $('#librarySheet'), uploadSheet = $('#uploadSheet'), manageSheet = $('#manageSheet');
   const psImg = $('#psImg'), psIndex = $('#psIndex'), psGps = $('#psGps');
   const psPlace = $('#psPlace'), psCaption = $('#psCaption'), psDate = $('#psDate');
-  const psPin = $('#psPin'), psLatLng = $('#psLatLng'), psPinApply = $('#psPinApply'), psPinOpen = $('#psPinOpen');
+  const psPin = $('#psPin'), psLatLng = $('#psLatLng'), psPinApply = $('#psPinApply'), psPinOpen = $('#psPinOpen'), psMapSub = $('#psMapSub');
   const psPrev = $('#psPrev'), psNext = $('#psNext'), psHero = $('#psHero'), psPlaceApply = $('#psPlaceApply');
   const pinSheet = $('#pinSheet');
   const pinEls = {
@@ -220,6 +220,8 @@
     const legacyChanged = normalizeLegacy(trip, photos);
     state.trip = trip;
     state.photos = new Map(photos.map(function (p) { return [p.id, p]; }));
+    // 표지 도시 이름이 비어 있으면 GPS 장소 이름에서 임시값을 채운다 (v16 · 직접 적은 값은 그대로)
+    const cityFilled = fillCityFallback(trip);
     // 로컬 사진의 화면 표시용 objectURL 을 immutable blobs 저장소에서 새로 읽어 만든다
     if (V.photo && V.photo.hydrate) { try { await V.photo.hydrate(photos); } catch (e) { console.warn('[hydrate]', e); } }
     state.view = 0; state.side = 0;
@@ -229,8 +231,8 @@
     await refreshTrips();
     updateHeader();
     renderBook();
-    if (legacyChanged) {
-      photos.forEach(function (p) { dirtyPhotos.add(p.id); });
+    if (legacyChanged || cityFilled) {
+      if (legacyChanged) photos.forEach(function (p) { dirtyPhotos.add(p.id); });
       await saveNow();
       if (!manageSheet.hidden) renderManageSheet();
     }
@@ -333,6 +335,53 @@
       if (s && !seen[s]) { seen[s] = 1; list.push(s); }
     });
     return list.slice(0, 3).join(' · ');
+  }
+
+  /* 표지 PLACE(trip.city) 무료 기본값 — AI 가 도시를 못 줬거나 아직 AI 를 안 돌렸어도
+     사진들의 GPS 장소 이름('English · 中文' / 'English · 한글') 앞부분에서 지역명을 뽑아 채운다.
+     · 가장 자주 나온 지역명부터 최대 2개를 ' · ' 로 잇되 30자를 넘지 않는다 (예: 'Changxing County · …' → 'Changxing County').
+     · AI 가 나중에 제대로 된 'coverPlace'(한국어 도시명)를 주면 이 임시값(cityAuto)은 덮어쓴다.
+     · 직접 손으로 적은 값(cityEdited)은 절대 건드리지 않는다. */
+  function cityFromPlaces(trip) {
+    const stats = new Map();
+    let order = 0;
+    tripPhotos(trip).forEach(function (p) {
+      if (p.removed) return;
+      const s = String(p.place || '').split('·')[0].trim();
+      if (!s) return;
+      const cur = stats.get(s);
+      if (cur) cur.n += 1; else { stats.set(s, { n: 1, order: order++ }); }
+    });
+    if (!stats.size) return '';
+    const ranked = Array.from(stats.entries())
+      .sort(function (a, b) { return (b[1].n - a[1].n) || (a[1].order - b[1].order); })
+      .map(function (e) { return e[0]; });
+    let out = '';
+    ranked.slice(0, 2).forEach(function (s) {
+      const next = out ? out + ' · ' + s : s;
+      if (next.length <= 30) out = next;
+      else if (!out) out = s.slice(0, 30).replace(/[\s·,]+$/, '');
+    });
+    return out.replace(/[\s·,]+$/, '').trim();
+  }
+  /** 비어 있거나 GPS 임시값이면 표지 장소를 장소 이름으로 채운다 → 채웠으면 true */
+  function fillCityFallback(trip) {
+    if (!trip || trip.cityEdited === true) return false;
+    if (String(trip.city || '').trim() && trip.cityAuto !== true) return false;
+    const fb = cityFromPlaces(trip);
+    if (!fb || fb === trip.city) return false;
+    trip.city = fb; trip.cityAuto = true;
+    return true;
+  }
+  /** GPS 지오코딩이 늦게 끝났을 때 표지 장소 임시값을 바로 반영 */
+  function cityAutoRefresh() {
+    if (!state.trip) return false;
+    if (!fillCityFallback(state.trip)) return false;
+    const el = book.querySelector('[data-edit="trip.city"]');
+    if (el) el.textContent = state.trip.city;
+    schedulePrintBuild();
+    saveNow();
+    return true;
   }
 
   function overviewHTML(vi) {
@@ -748,7 +797,7 @@
       const key = parts[1];
       state.trip[key] = value;
       // 직접 손으로 적은 표지 장소(city)·목차 소개글(intro)은 AI 가 다시 돌아도 덮쓰지 않는다
-      if (key === 'city') state.trip.cityEdited = true;
+      if (key === 'city') { state.trip.cityEdited = true; state.trip.cityAuto = false; }
       else if (key === 'intro') state.trip.introEdited = true;
       if (key === 'period') {
         state.trip.periodAuto = value.trim() === '';
@@ -864,7 +913,9 @@
     const hasGps = p.lat != null && p.lng != null;
     if (psPin) psPin.hidden = hasGps;
     if (psLatLng) psLatLng.value = hasGps ? (p.lat + ', ' + p.lng) : '';
-    if (psPinOpen) psPinOpen.textContent = hasGps ? '📍 위치 바꾸기' : '📍 핀 찍기';
+    if (psMapSub) psMapSub.textContent = hasGps
+      ? (String(p.place || '').trim() ? '지도에서 핀을 옮기거나 장소 이름을 바꿔요' : '지도를 눌러 이 사진의 장소 이름을 찾아요')
+      : (String(p.place || '').trim() ? '지도를 눌러 위치와 장소를 바꿔요' : 'GPS가 없어요 — 지도를 눌러 핀과 장소를 골라요');
     const day = loc ? state.trip.days[loc.dayIndex] : null;
     psPrev.disabled = !loc || loc.index === 0;
     psNext.disabled = !loc || !day || loc.index === day.photos.length - 1;
@@ -994,6 +1045,7 @@
       }
     }
     if (pinEls.coords) { pinEls.coords.textContent = fmtPinCoords(ll); pinEls.coords.classList.add('has-pin'); }
+    updatePinDayButton();
     if (pinEls.saveOne) pinEls.saveOne.disabled = false;
     if (pinEls.saveDay && !pinEls.saveDay.hidden) pinEls.saveDay.disabled = false;
     if (opts.place !== undefined) {
@@ -1131,7 +1183,21 @@
         }
       }
       map.setView(center, zoom, { animate: false });
-      if (hasGps) setPin({ lat: Number(p.lat), lng: Number(p.lng) }, { place: p.place || '', touched: false });
+      if (hasGps) {
+        const curPlace = String(p.place || '').trim();
+        if (curPlace) {
+          // 이미 GPS·장소가 있는 사진 — 기존 핀 자리로 열고, 직접 적은 장소(placeEdited)는 핀을 옮겨도 지키도록 touched
+          setPin({ lat: Number(p.lat), lng: Number(p.lng) }, {
+            place: p.place, touched: p.placeEdited === true,
+            placeState: p.placeEdited === true
+              ? '직접 적은 장소 이름이에요 — 지도를 눌러도 이 이름은 그대로 둬요'
+              : '지금 사진의 위치 이름이에요 — 지도를 누르면 새 자리 이름으로 바뀌어요'
+          });
+        } else {
+          // GPS 는 있는데 장소 이름이 비어 있으면 핀 자리에서 이름을 조용히 찾는다
+          setPin({ lat: Number(p.lat), lng: Number(p.lng) }, {});
+        }
+      }
       setTimeout(function () { if (!pinSheet.hidden && pinState.map) { try { pinState.map.invalidateSize(); } catch (e) {} } }, 140);
     });
   }
@@ -1690,7 +1756,7 @@
     const parts = [];
     const cover = trip.coverPhotoId ? state.photos.get(trip.coverPhotoId) : null;
     parts.push('<section class="print-page print-cover' + (cover ? '' : ' no-photo') + '">' +
-      (cover ? '<div class="pc-bg"><img src="' + V.photo.src(cover) + '" data-pid="' + esc(cover.id) + '" alt=""></div><div class="pc-shade"></div>' : '') +
+      (cover ? '<div class="pc-bg"><img src="' + V.photo.src(cover) + '" data-pid="' + esc(cover.id) + '" alt=""></div>' : '') +
       '<div class="pc-content">' +
         '<div class="pc-kicker">' + esc(trip.kicker || seasonKicker(trip.days)) + '</div>' +
         '<h1 class="pc-title">' + esc(trip.title || '') + '</h1>' +
@@ -1941,7 +2007,8 @@
     });
     pinEls.searchInput.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); pinSearch(); } });
     pinEls.placeInput.addEventListener('input', function () {
-      pinState.touched = true;
+      // 비우면 다시 '지도에서 찾는 이름'으로 돌아가고, 적으면 그 이름을 지도 이동에도 지킨다
+      pinState.touched = String(pinEls.placeInput.value || '').trim() !== '';
       if (pinEls.placeState) pinEls.placeState.textContent = '';
     });
     psDate.addEventListener('change', function () { const p = state.photos.get(sheetPhotoId); if (!p) return; changePhotoDate(p, psDate.value); });
@@ -2144,6 +2211,9 @@
   V.closeManageSheet = closeManageSheet;
   V.renderManageSheet = renderManageSheet;
   V.applyPlaceToDom = applyPlaceToDom;
+  V.cityFromPlaces = cityFromPlaces;
+  V.fillCityFallback = fillCityFallback;
+  V.cityAutoRefresh = cityAutoRefresh;
   V.buildPrint = buildPrint;
 
   async function init() {
