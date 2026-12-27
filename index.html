@@ -197,10 +197,9 @@
         </div>
         <div class="mg-ai-actions" id="mgAiActions">
           <button class="ai-run" id="aiRunOrganize" type="button">✨ AI로 정리</button>
-          <button class="ai-run ai-run-soft" id="aiRunCaptions" type="button">💬 캡션 채우기</button>
         </div>
-        <p class="ai-sub" id="aiSub">정리: 중복 제외 + 전체 / 캡션 채우기: 중복 안 건드리고 빈 글만</p>
-        <p class="ai-hint" id="aiHint">Gemini API 키를 넣으면 AI가 사진을 시간순으로 살펴봐요. <b>✨ AI로 정리</b>는 중복·연속촬영 컷을 빼고 캡션·제목·장소·표지까지 쓰고, <b>💬 캡션 채우기</b>는 빼기·중복 분류는 그대로 두고 빈 캡션과 빈 제목·부제·날짜 제목·날짜 노트·소개글만 채워요. 40장씩 나눠 처리하고 40장마다 저장하니 중간에 끊겨도 이어서 완료할 수 있어요.</p>
+        <p class="ai-sub" id="aiSub">중복 제외 + 캡션·제목·장소 + 하이라이트·레이아웃까지 한 번에</p>
+        <p class="ai-hint" id="aiHint">Gemini API 키를 넣으면 AI가 사진을 시간순으로 살펴봐요. <b>✨ AI로 정리</b>는 한 번에 — 중복·연속촬영 컷을 빼고, 빈 캡션·제목·부제·표지·장소·날짜 글을 채우고, 단독 1장 풀샷으로 강조할 <b>하이라이트</b>와 같이 놓으면 예쁜 <b>2·3·4장 묶음</b>까지 추천해요. 직접 고친 글과 빼기·살리기는 그대로이고, 40장마다 저장하니 중간에 끊겨도 이어서 완료할 수 있어요.</p>
         <div class="mg-ai-meta">
           <button class="ai-key-link" id="aiKeyOpen" type="button">🔑 Gemini 키 입력</button>
           <span class="ai-state" id="aiState" hidden></span>
@@ -310,6 +309,7 @@
   <script src="js/db.js"></script>
   <script src="js/upload.js"></script>
   <script src="js/ai.js"></script>
+  <script src="js/layout.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

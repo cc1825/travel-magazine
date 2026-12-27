@@ -78,7 +78,7 @@
   const mgEls = {
     summary: $('#mgSummary'), keepN: $('#mgKeepN'), outN: $('#mgOutN'), body: $('#mgBody'),
     note: $('#aiNote'), hint: $('#aiHint'), state: $('#aiState'),
-    runOrganize: $('#aiRunOrganize'), runCaptions: $('#aiRunCaptions'),
+    runOrganize: $('#aiRunOrganize'),
     resumeRow: $('#aiResumeRow'), resume: $('#aiRunResume'), resumeSub: $('#aiResumeSub'),
     keyOpen: $('#aiKeyOpen'), keyPanel: $('#aiKeyPanel'), keyInput: $('#aiKeyInput'), model: $('#aiModelInput'),
     gpNote: $('#mgGpNote')
@@ -148,7 +148,6 @@
     return season + ' ' + d.getFullYear() + ' · VOL. 01';
   }
   function displayPeriod(trip) { return trip.periodAuto ? computePeriod(trip.days) : (trip.period || ''); }
-  function isPortrait(p) { return !!(p && p.w && p.h && p.h > p.w * 1.05); }
   function isKeptPhoto(p) { return !!p && !p.removed; }
   function keptPids(day) {
     return (day.photos || []).filter(function (id) { return isKeptPhoto(state.photos.get(id)); });
@@ -186,6 +185,12 @@
     if (trip.curation) { delete trip.curation; changed = true; }
     if (trip.aiJob && (!trip.aiJob.acc || !Array.isArray(trip.aiJob.photoIds))) { delete trip.aiJob; changed = true; }
     if (trip.aiJob && trip.aiJob.mode === 'dedup') { trip.aiJob.mode = 'organize'; changed = true; }
+    // v18 이하의 💬 캡션 채우기 체크포인트는 버튼이 없어졌다 — 쌓인 캡션·빈 글을 지금 빈 자리에만 반영하고 정리한다
+    if (trip.aiJob && trip.aiJob.mode === 'captions') {
+      if (V.ai && V.ai.migrateLegacyJob) V.ai.migrateLegacyJob(trip, photos);
+      else trip.aiJob = null;
+      changed = true;
+    }
     if (trip.ai && typeof trip.ai === 'object' && !trip.ai.dedupDone && trip.ai.at) { trip.ai.dedupDone = true; changed = true; }
     photos.forEach(function (p) {
       const legacy = p.cur !== undefined || p.lock !== undefined || p.lockSource !== undefined ||
@@ -257,18 +262,41 @@
   /* ------------------------------------------------------------------------
      4. Views model · 매거진 템플릿
      ------------------------------------------------------------------------ */
+  /** 하루별 페이지 목록 (v19 매거진 레이아웃 엔진) — 화면(buildViews)과 인쇄(buildPrint)가 같은 계산을 쓴다.
+      오프너 대표 사진(첫 번째)을 뺀 나머지를 1·2·3·4장 페이지로 나누고, AI layoutPlan 의 highlights(단독 풀샷)·
+      groups(같이 놓을 묶음)를 활용한다. 빼기된 사진·없는 id 는 엔진이 조용히 건너뛴다. */
+  function computeDayLayouts(trip) {
+    const out = [];
+    let prev = 0;
+    ((trip && trip.days) || []).forEach(function (day) {
+      const pids = keptPids(day);
+      const pages = (V.layout && pids.length > 1) ? V.layout.dayPages(day, pids, state.photos, prev) : [];
+      if (pages.length) prev = pages[pages.length - 1].size;
+      out.push({ heroId: pids[0] || null, pages: pages });
+    });
+    return out;
+  }
+  function planHighlights(day) {
+    return (day && day.layoutPlan && Array.isArray(day.layoutPlan.highlights)) ? day.layoutPlan.highlights : [];
+  }
   function buildViews(trip) {
     const views = [{ kind: 'cover', pages: ['cover'] }, { kind: 'overview', pages: ['overview'] }];
+    const layouts = computeDayLayouts(trip);
     trip.days.forEach(function (day, di) {
-      const pids = keptPids(day);
-      const heroId = pids[0] || null;
-      const rest = pids.slice(1);
-      views.push({ kind: 'day', day: di, part: 0, heroId: heroId, restIds: rest.slice(0, 4), pages: ['opener', 'gallery'] });
-      if (rest.length > 4) {
-        u.chunk(rest.slice(4), 4).forEach(function (c, ci) {
-          views.push({ kind: 'cont', day: di, part: ci + 1, photoIds: c, pages: ['cont'] });
+      const lay = layouts[di];
+      const first = lay.pages[0] || null;
+      views.push({
+        kind: 'day', day: di, part: 0, heroId: lay.heroId,
+        heroPick: !!(lay.heroId && planHighlights(day).indexOf(lay.heroId) >= 0),
+        restIds: first ? first.ids : [], pageCls: first ? first.cls : '', pageSize: first ? first.size : 0, pageHi: first ? !!first.highlight : false,
+        pages: ['opener', 'gallery']
+      });
+      lay.pages.slice(1).forEach(function (pg, ci) {
+        views.push({
+          kind: 'cont', day: di, part: ci + 1, photoIds: pg.ids,
+          pageCls: pg.cls, pageSize: pg.size, pageHi: !!pg.highlight, pageKey: pg.key, pages: ['cont']
         });
-      }
+      });
     });
     views.push({ kind: 'closing', pages: ['closing'] });
     return views;
@@ -453,13 +481,13 @@
     const hero = view.heroId ? state.photos.get(view.heroId) : null;
     const rest = (view.restIds || []).map(function (id) { return state.photos.get(id); }).filter(Boolean);
     const heroNo = hero ? (state.photoNo.get(hero.id) || 1) : 0;
-    const polaroid = rest.length === 2 && rest.every(isPortrait);
-    const layout = Math.max(1, Math.min(rest.length, 4));
+    const gridCls = view.pageCls || ('layout-' + Math.max(1, Math.min(rest.length, 4)));
     const kept = keptPids(day);
+    const pick = '<span class="cont-pick">EDITOR’S PICK</span>';
 
     const opener = '<article class="page left day-opener" data-page="opener" data-day="' + view.day + '">' +
       '<header class="opener-head">' +
-        '<div class="opener-kicker"><span class="day-pill">DAY ' + pad2(view.day + 1) + '</span><span class="opener-date">' + u.dateEditorial(day.date) + '</span></div>' +
+        '<div class="opener-kicker"><span class="day-pill">DAY ' + pad2(view.day + 1) + '</span><span class="opener-date">' + u.dateEditorial(day.date) + '</span>' + (view.heroPick ? pick : '') + '</div>' +
         '<h2 class="opener-title" contenteditable="plaintext-only" spellcheck="false" data-edit="day.' + view.day + '.title" data-placeholder="이 날의 제목">' + esc(day.title) + '</h2>' +
       '</header>' +
       (hero ?
@@ -475,8 +503,8 @@
       '<div class="gal-head"><span class="gal-kicker">EDITOR’S NOTE</span><span class="gal-daymark">' + u.dateShort(day.date) + '</span></div>' +
       '<p class="gal-note" contenteditable="plaintext-only" spellcheck="false" data-edit="day.' + view.day + '.note" data-multiline="1" data-placeholder="오늘의 기억을 한 문단으로 남겨보세요">' + esc(day.note) + '</p>' +
       (rest.length ?
-        '<div class="gal-grid layout-' + layout + '">' + rest.map(function (p) { return galleryCardHTML(p, polaroid); }).join('') + '</div>'
-        : '<div class="gal-grid layout-empty"><span class="gal-empty">사진을 더 올리면 이 페이지에 나란히 놓여요</span></div>') +
+        '<div class="gal-grid ' + gridCls + '" data-layout="' + (view.pageSize || rest.length) + '">' + rest.map(function (p) { return galleryCardHTML(p, gridCls.indexOf('polaroid') >= 0); }).join('') + '</div>'
+        : '<div class="gal-grid layout-empty" data-layout="0"><span class="gal-empty">사진을 더 올리면 이 페이지에 나란히 놓여요</span></div>') +
       '<footer class="page-foot"><span>DAY ' + pad2(view.day + 1) + ' — ' + u.dateShort(day.date) + '</span><span>' + kept.length + ' PHOTO' + (kept.length === 1 ? '' : 'S') + '</span></footer>' +
     '</article>';
 
@@ -486,10 +514,13 @@
   function contHTML(view, vi) {
     const day = state.trip.days[view.day];
     const photos = (view.photoIds || []).map(function (id) { return state.photos.get(id); }).filter(Boolean);
-    return '<section class="view view-cont" data-view="' + vi + '" data-kind="cont">' +
+    const gridCls = view.pageCls || ('layout-' + Math.max(1, Math.min(photos.length, 4)));
+    const polaroid = gridCls.indexOf('polaroid') >= 0;
+    const pick = view.pageHi ? '<span class="cont-pick">EDITOR’S PICK</span>' : '';
+    return '<section class="view view-cont" data-view="' + vi + '" data-kind="cont" data-day="' + view.day + '" data-layout="' + (view.pageSize || photos.length) + '" data-highlight="' + (view.pageHi ? '1' : '0') + '">' +
       '<article class="page wide day-cont" data-page="cont" data-day="' + view.day + '">' +
-        '<div class="cont-label"><span class="day-pill">DAY ' + pad2(view.day + 1) + '</span><span class="opener-date">' + u.dateEditorial(day.date) + ' · CONTINUED</span></div>' +
-        '<div class="gal-grid layout-4 cont-grid">' + photos.map(function (p) { return galleryCardHTML(p, false); }).join('') + '</div>' +
+        '<div class="cont-label"><span class="day-pill">DAY ' + pad2(view.day + 1) + '</span><span class="opener-date">' + u.dateEditorial(day.date) + ' · CONTINUED</span>' + pick + '</div>' +
+        '<div class="gal-grid cont-grid ' + gridCls + '" data-layout="' + (view.pageSize || photos.length) + '">' + photos.map(function (p) { return galleryCardHTML(p, polaroid); }).join('') + '</div>' +
         '<footer class="page-foot"><span>DAY ' + pad2(view.day + 1) + ' — ' + u.dateShort(day.date) + '</span><span>' + keptPids(day).length + ' PHOTOS</span></footer>' +
       '</article>' +
     '</section>';
@@ -1528,21 +1559,15 @@
     mgEls.note.textContent = aiNoteText || '';
     mgEls.note.className = 'ai-note' + (aiNoteText ? (aiNoteError ? ' is-error' : ' is-ok') : '');
   }
-  let aiActiveMode = 'organize';   // 지금 돌고 있는 AI 버튼 (진행 문구를 그 버튼에만 쓴다)
   const aiUI = {
     note: function (text, isErr) { aiNoteText = text || ''; aiNoteError = !!isErr; paintNote(); },
-    setMode: function (mode) { aiActiveMode = mode === 'captions' ? 'captions' : 'organize'; },
     button: function (text, disabled) {
-      if (!mgEls.runOrganize || !mgEls.runCaptions) return;
+      if (!mgEls.runOrganize) return;
       if (disabled !== undefined) {
         mgEls.runOrganize.disabled = !!disabled;
-        mgEls.runCaptions.disabled = !!disabled;
         if (mgEls.resume) mgEls.resume.disabled = !!disabled;
       }
-      if (text) {
-        const btn = aiActiveMode === 'captions' ? mgEls.runCaptions : mgEls.runOrganize;
-        if (btn) btn.textContent = text;
-      }
+      if (text) mgEls.runOrganize.textContent = text;
     },
     render: function () { renderManageSheet(); },
     job: function () {},   // 배치 체크포인트마다 그리드를 다시 그리지 않는다 (카드 이미지 재요청 방지)
@@ -1642,21 +1667,18 @@
     if (js) {
       mgEls.resumeRow.hidden = false;
       mgEls.resume.textContent = '▶ 이어서 완료하기 (' + js.donePhotos + ' / ' + js.totalPhotos + '장 완료)';
-      mgEls.resumeSub.textContent = js.mode === 'captions' ? '💬 캡션 채우기' : '✨ AI로 정리';
+      mgEls.resumeSub.textContent = '✨ AI로 정리';
       mgEls.resume.disabled = busyNow;
     } else {
       mgEls.resumeRow.hidden = true;
     }
     if (!busyNow) {
       mgEls.runOrganize.textContent = '✨ AI로 정리';
-      mgEls.runCaptions.textContent = '💬 캡션 채우기';
       const lock = !!js;   // 끊긴 작업이 있으면 먼저 「이어서 완료하기」로 마무리한다
       mgEls.runOrganize.disabled = lock;
-      mgEls.runCaptions.disabled = lock;
-      mgEls.runOrganize.title = '사진 전체를 보고 중복·연속촬영 컷만 빼고, 캡션을 쓰고 빈 제목·부제·표지·표지 장소·목차 소개글·날짜 제목·날짜 노트·장소를 채웁니다 (직접 고친 글·빼기·살리기는 그대로)';
-      mgEls.runCaptions.title = '중복 분류·빼기·살리기는 그대로 두고, 빈 캡션과 빈 제목·부제·날짜 제목·표지 장소·목차 소개글·에디터스 노트만 채웁니다 (이미 있는 글은 유지)';
+      mgEls.runOrganize.title = '사진 전체를 보고 중복·연속촬영 컷만 빼고, 캡션·제목·부제·표지·표지 장소·목차 소개글·날짜 제목·날짜 노트·장소를 채우며, 단독 1장 풀샷 하이라이트와 2·3·4장 페이지 묶음을 추천합니다 (직접 고친 글·빼기·살리기는 그대로)';
       if (!aiNoteText && js) {
-        aiNoteText = (js.mode === 'captions' ? '캡션 채우기' : 'AI 정리') + '가 ' + js.donePhotos + ' / ' + js.totalPhotos + '장까지 저장돼 있어요 — 「이어서 완료하기」를 누르면 이어서 완료해요.';
+        aiNoteText = 'AI 정리가 ' + js.donePhotos + ' / ' + js.totalPhotos + '장까지 저장돼 있어요 — 「이어서 완료하기」를 누르면 이어서 완료해요.';
         aiNoteError = false;
       }
     }
@@ -1727,7 +1749,7 @@
     mgEls.keyPanel.hidden = true;
     resetAiClear();
     renderManageSheet();
-    aiUI.note('저장했어요. 이제 ✨ AI로 정리나 💬 캡션 채우기를 누를 수 있어요.', false);
+    aiUI.note('저장했어요. 이제 ✨ AI로 정리를 누를 수 있어요.', false);
     toast('Gemini 키를 이 기기에 저장했어요');
   }
   function testKey() {
@@ -1779,6 +1801,9 @@
     const bits = [t.id, t.title || '', t.subtitle || '', displayPeriod(t), t.city || '', t.intro || '', t.kicker || '', t.coverPhotoId || '', String(t.updatedAt || 0)];
     (t.days || []).forEach(function (d) {
       bits.push(d.date + '|' + (d.title || '') + '|' + (d.note || ''));
+      // v19 — AI 하이라이트·페이지 묶음도 인쇄 페이지 나눔을 바꾸므로 서명에 넣는다
+      const lp = d.layoutPlan && typeof d.layoutPlan === 'object' ? d.layoutPlan : null;
+      if (lp) bits.push('LP:' + (lp.highlights || []).join(',') + '|' + (lp.groups || []).map(function (g) { return g.join('+'); }).join(','));
       keptPids(d).forEach(function (pid) {
         const p = state.photos.get(pid);
         if (p) bits.push(pid + '|' + (p.place || '') + '|' + (p.caption || ''));
@@ -1801,13 +1826,13 @@
         '<div class="pc-foot"><span><b>PERIOD</b>' + esc(displayPeriod(trip)) + '</span><span><b>PLACE</b>' + esc(trip.city || '') + '</span><span><b>JOURNEY</b>' + st.days + '일 · ' + st.photos + '장 · ' + st.places + '곳</span></div>' +
       '</div></section>');
 
-    /* 쪽수 — 01 표지 · 02 목차/동선 · 날짜별 가로 펼침면(+ 이어지는 사진면 6장씩) · 마지막 FIN */
+    /* 쪽수 — 01 표지 · 02 목차/동선 · 날짜별 가로 펼침면(+ 이어지는 사진면: 레이아웃 엔진의 1·2·3·4장 페이지) · 마지막 FIN */
+    const layouts = computeDayLayouts(trip);
     let pg = 2;
-    const dayPages = trip.days.map(function (day) {
+    const dayPages = trip.days.map(function (day, di) {
       pg += 1;
       const start = pg;
-      const rest = Math.max(0, keptPids(day).length - 1);
-      const contN = Math.ceil(Math.max(0, rest - 4) / 6);
+      const contN = Math.max(0, layouts[di].pages.length - 1);
       pg += contN;
       return { start: start, contN: contN };
     });
@@ -1844,15 +1869,21 @@
 
     trip.days.forEach(function (day, di) {
       const photos = keptPids(day).map(function (id) { return state.photos.get(id); }).filter(Boolean);
-      const hero = photos[0]; const rest = photos.slice(1);
+      const hero = photos[0];
       const dayLabel = 'DAY ' + pad2(di + 1);
       const shortDate = u.dateShort(day.date);
       const keptN = keptPids(day).length;
+      const pages = layouts[di].pages;
+      const first = pages[0] || null;
+      const cell = function (p) { return printPhotoCell(p, state.photoNo.get(p.id) || 1); };
+      const gridHTML = first
+        ? '<div class="print-grid ' + first.printCls + '">' + first.ids.map(function (id) { const p = state.photos.get(id); return p ? cell(p) : ''; }).join('') + '</div>'
+        : '<div class="print-empty-grid"><span>사진을 더 올리면 이 페이지에 나란히 놓아요</span></div>';
       parts.push('<section class="print-page print-spread print-day" data-day="' + di + '">' +
         '<div class="ps-gutter" aria-hidden="true"></div>' +
         '<div class="ps-spread">' +
           '<div class="ps-half ps-left"><div class="ps-inner print-opener">' +
-            '<div class="print-day-head"><span class="print-pill">' + dayLabel + '</span><span class="print-day-date">' + u.dateEditorial(day.date) + '</span></div>' +
+            '<div class="print-day-head"><span class="print-pill">' + dayLabel + '</span><span class="print-day-date">' + u.dateEditorial(day.date) + '</span>' + (layouts[di].heroId && planHighlights(day).indexOf(layouts[di].heroId) >= 0 ? '<span class="print-pick">EDITOR’S PICK</span>' : '') + '</div>' +
             '<h2 class="print-day-title">' + esc(day.title || '') + '</h2>' +
             (hero ? '<div class="print-hero"><div class="ph"><img src="' + V.photo.src(hero) + '" data-pid="' + esc(hero.id) + '" alt=""></div>' + printCap(hero, state.photoNo.get(hero.id) || 1) + '</div>' : '<div class="print-empty">이 날의 사진을 더 올려보세요</div>') +
             '<footer class="print-foot"><span>' + title + '</span><span>' + dayLabel + ' — ' + shortDate + '</span></footer>' +
@@ -1860,20 +1891,19 @@
           '<div class="ps-half ps-right"><div class="ps-inner print-gallery">' +
             '<div class="print-galhead"><span class="print-gal-kicker">EDITOR’S NOTE</span><span class="print-day-date">' + shortDate + '</span></div>' +
             (day.note ? '<p class="print-note">' + esc(day.note) + '</p>' : '') +
-            (rest.length ? '<div class="print-grid c2">' + rest.slice(0, 4).map(function (p) { return printPhotoCell(p, state.photoNo.get(p.id) || 1); }).join('') + '</div>' : '<div class="print-empty-grid"><span>사진을 더 올리면 이 페이지에 나란히 놓여요</span></div>') +
+            gridHTML +
             '<footer class="print-foot"><span>' + dayLabel + ' — ' + shortDate + '</span><span>' + keptN + ' PHOTO' + (keptN === 1 ? '' : 'S') + ' · ' + pad2(dayPages[di].start) + '</span></footer>' +
           '</div></div>' +
         '</div>' +
       '</section>');
-      const more = rest.slice(4);
-      for (let ci = 0; ci * 6 < more.length; ci += 1) {
-        const chunk = more.slice(ci * 6, ci * 6 + 6);
-        parts.push('<section class="print-page print-cont" data-day="' + di + '">' +
-          '<div class="print-day-head"><span class="print-pill">' + dayLabel + '</span><span class="print-day-date">' + u.dateEditorial(day.date) + ' · CONTINUED</span></div>' +
-          '<div class="print-grid ' + (chunk.length === 1 ? 'c1' : (chunk.length <= 4 ? 'c2' : 'c3')) + '">' + chunk.map(function (p) { return printPhotoCell(p, state.photoNo.get(p.id) || 1); }).join('') + '</div>' +
+      /* 이어지는 사진면 — 2×2 고정이 아니라 레이아웃 엔진이 고른 1·2·3·4장 페이지 그대로 */
+      pages.slice(1).forEach(function (pgd, ci) {
+        parts.push('<section class="print-page print-cont" data-day="' + di + '" data-layout="' + pgd.key + '"' + (pgd.highlight ? ' data-highlight="1"' : '') + '>' +
+          '<div class="print-day-head"><span class="print-pill">' + dayLabel + '</span><span class="print-day-date">' + u.dateEditorial(day.date) + ' · CONTINUED</span>' + (pgd.highlight ? '<span class="print-pick">EDITOR’S PICK</span>' : '') + '</div>' +
+          '<div class="print-grid ' + pgd.printCls + '">' + pgd.ids.map(function (id) { const p = state.photos.get(id); return p ? cell(p) : ''; }).join('') + '</div>' +
           '<footer class="print-foot"><span>' + title + ' · ' + dayLabel + ' — ' + shortDate + '</span><span>' + pad2(dayPages[di].start + 1 + ci) + '</span></footer>' +
         '</section>');
-      }
+      });
     });
 
     /* FIN — 마무리 페이지 (버튼 없이 에디토리얼 마무리) */
@@ -2195,8 +2225,7 @@
       if (e.target.closest('#mgAdd')) { closeManageSheet(); openUploadSheet('append'); return; }
       if (e.target.closest('#mgPdf')) { printBook(); return; }
       if (e.target.closest('#mgDone')) { closeManageSheet(); return; }
-      if (e.target.closest('#aiRunOrganize')) { V.ai.startOrResume('organize'); return; }
-      if (e.target.closest('#aiRunCaptions')) { V.ai.startOrResume('captions'); return; }
+      if (e.target.closest('#aiRunOrganize')) { V.ai.startOrResume(); return; }
       if (e.target.closest('#aiRunResume')) { V.ai.startOrResume(); return; }
       if (e.target.closest('#aiKeyOpen')) {
         mgEls.keyPanel.hidden = !mgEls.keyPanel.hidden;
@@ -2415,6 +2444,7 @@
   V.fillCityFallback = fillCityFallback;
   V.cityAutoRefresh = cityAutoRefresh;
   V.buildPrint = buildPrint;
+  V.computeDayLayouts = computeDayLayouts;
 
   async function init() {
     state.mode = mqDesktop.matches ? 'desktop' : 'mobile';
@@ -2454,7 +2484,7 @@
       placeGroup: placeGroup, applyPlaceToGroup: applyPlaceToGroup, openPhotoSheet: openPhotoSheet, closePhotoSheet: closePhotoSheet,
       openPinSheet: openPinSheet, closePinSheet: closePinSheet, savePinToPhotos: savePinToPhotos, sameDayNoGps: sameDayNoGps,
       pinState: pinState, libraryCount: libraryCount,
-      printSig: printSig
+      printSig: printSig, computeDayLayouts: computeDayLayouts, layout: V.layout
     };
   }
 

@@ -1,5 +1,5 @@
-/* Voyage · 여행 매거진 — offline app-shell cache (v18: ▶ 슬라이드 전체 화면 · AI 진행 사진 장수 표시 · 캡션 채우기 빈 제목 보충 · 중복 사진 건너뛰기) */
-const CACHE = 'voyage-shell-v18';
+/* Voyage · 여행 매거진 — offline app-shell cache (v19: 단일 ✨ AI로 정리 버튼 · AI 하이라이트 · 1·2·3·4장 매거진 레이아웃 리듬) */
+const CACHE = 'voyage-shell-v19';
 const SHELL = [
   './',
   './index.html',
@@ -7,6 +7,7 @@ const SHELL = [
   './js/db.js',
   './js/upload.js',
   './js/ai.js',
+  './js/layout.js',
   './js/app.js',
   './manifest.webmanifest',
   './vendor/leaflet.js',
