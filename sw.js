@@ -1,5 +1,5 @@
-/* Voyage · 여행 매거진 — offline app-shell cache (v17: AI 버튼 분리 — ✨ AI로 정리 / 💬 캡션 채우기 · 캡션 자동 높이와 날짜 왼쪽 정렬 · 하단 버튼 좌우 배치) */
-const CACHE = 'voyage-shell-v17';
+/* Voyage · 여행 매거진 — offline app-shell cache (v18: ▶ 슬라이드 전체 화면 · AI 진행 사진 장수 표시 · 캡션 채우기 빈 제목 보충 · 중복 사진 건너뛰기) */
+const CACHE = 'voyage-shell-v18';
 const SHELL = [
   './',
   './index.html',

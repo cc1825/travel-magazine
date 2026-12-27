@@ -1,14 +1,16 @@
 /* ==========================================================================
-   Voyage · AI 저널 정리 (Gemini) — v17: 두 버튼이 각자 한 가지 모드만 맡는다
+   Voyage · AI 저널 정리 (Gemini) — v18: 사진 장수 진행 표시 · 캡션 채우기의 빈 제목 보충
    - organize (✨ AI로 정리): 유지 대상(수동 빼기 제외) 사진 전체를 시간순으로 40장씩 보내
      중복·연속촬영 컷 제외 + 사진별 캡션 + (비어 있고 직접 고치지 않은) 여행 제목·부제·표지·표지 장소(city)
      · 목차 소개글(intro) · 날짜별 제목·에디터스 노트 · 장소 다듬기.
    - captions (💬 캡션 채우기): duplicates 를 묻지도 적용하지도 않으며 p.removed · p.manual 은 100% 불변.
-     빈 캡션 사진만 골라 보내 빈 캡션을 채우고(이미 있는 캡션은 유지), 빈 표지 장소·목차 소개글·에디터스 노트만 보충한다.
-     보낼 빈 캡션이 없으면 API 를 부르지 않고, 빈 글이 있을 때만 보조 호출로 그것만 채운다.
-   - 두 모드 공통 보호: 직접 고친 캡션(captionEdited)·장소(placeEdited)·표지 장소(cityEdited)·소개글(introEdited)은
-     절대 덮어쓰지 않는다. 수동 빼기(p.manual === 'out')는 분류 대상에서 빠지고 살리기(manual === 'keep')는 중복으로 빠지지 않는다.
-   - 배치(40장)마다 trip.aiJob 를 IndexedDB 에 저장(mode 포함) → 끊겨도 눌렀던 모드 그대로 멈춘 배치부터 이어서 완료한다.
+     빈 캡션 사진만 골라 보내 빈 캡션을 채우고(이미 있는 캡션은 유지), 빈 여행 제목·부제·날짜 제목·
+     표지 장소·목차 소개글·에디터스 노트만 보충한다. 보낼 빈 캡션이 없어도 빈 글이 있으면 보조 호출로 그것만 채운다.
+   - 두 모드 공통 보호: 직접 고친 캡션(captionEdited)·장소(placeEdited)·표지 장소(cityEdited)·소개글(introEdited)과
+     이미 채워진 제목·부제·날짜 제목은 절대 덮어쓰지 않는다. 수동 빼기(p.manual === 'out')는 분류 대상에서 빠지고
+     살리기(manual === 'keep')는 중복으로 빠지지 않는다.
+   - 40장 간격의 체크포인트(trip.aiJob)를 IndexedDB 에 저장(mode 포함) → 끊겨도 원래 모드 그대로 이어서 완료한다.
+     사용자에게 보이는 진행 문구는 배치 번호가 아니라 실제 사진 장수("40 / 120장 정리 중…").
    ========================================================================== */
 (function (V) {
   'use strict';
@@ -187,10 +189,10 @@
     }
     return undefined;
   }
-  /** AI 응답에서 표지 장소(coverPlace)·목차 소개글(intro)을 뽑는다 —
+  /** AI 응답에서 여행 제목·부제·표지 장소(coverPlace)·목차 소개글(intro)을 뽑는다 —
       키 대소문자·밑줄·배열·래퍼 객체(tripCopy 등)·'coverPlace:' 접두사 같은 변형을 모두 흡수한다 */
   function tripCopyFrom(res) {
-    const out = { coverPlace: '', intro: '' };
+    const out = { title: '', subtitle: '', coverPlace: '', intro: '' };
     if (!res || typeof res !== 'object') return out;
     let src = Array.isArray(res) ? res[0] : res;
     if (!src || typeof src !== 'object') return out;
@@ -200,8 +202,12 @@
       if (w && typeof w === 'object' && !Array.isArray(w)) { src = Object.assign({}, w, src); break; }
       if (Array.isArray(w) && w[0] && typeof w[0] === 'object') { src = Object.assign({}, w[0], src); break; }
     }
+    const tt = cleanText(pickBy(src, ['title', 'tripTitle', 'trip_title', 'journalTitle', 'journal_title']));
+    const st = cleanText(pickBy(src, ['subtitle', 'sub_title', 'tripSubtitle', 'trip_subtitle', 'tagline']));
     const cp = cleanText(pickBy(src, ['coverPlace', 'cover_place', 'cover place', 'coverplace', 'city', 'coverCity', 'cover_city', 'region', 'placeName', 'place_name']));
     const it = cleanText(pickBy(src, ['intro', 'tripIntro', 'trip_intro', 'tripintroduction', 'introduction', 'description', 'summary', 'overview', 'about']));
+    out.title = tt.replace(/\s+/g, ' ').trim().slice(0, 80);
+    out.subtitle = st.replace(/\s+/g, ' ').trim().slice(0, 140);
     out.coverPlace = cp.replace(/\s+/g, ' ').trim().slice(0, 60);
     out.intro = it.replace(/\s+/g, ' ').trim().slice(0, 400);
     return out;
@@ -323,7 +329,8 @@
     ].join('\n');
   }
 
-  /** 2회차+ — 캡션만 다시 쓰기. duplicates 를 묻지 않고, 응답에 와도 mergeBatch 가 절대 읽지 않는다 */
+  /** 2회차+ 캡션 채우기. duplicates 를 묻지 않고(응답에 와도 mergeBatch 가 절대 읽지 않는다),
+      빈 제목·부제·날짜 제목·날짜 노트·표지 장소·소개글도 필요한 것만 함께 묻는다 */
   function captionOnlyPrompt(index, count, n, need) {
     const nd = need || {};
     const lines = [
@@ -340,13 +347,31 @@
       PLACE_FORMAT_RULE
     ];
     const extraKeys = [];
+    let num = 3;
+    if (nd.dayTitles && nd.dayTitles.length) {
+      lines.push(num + ') "dayTitles": for these dates ONLY (' + nd.dayTitles.join(', ') + ') write a short poetic Korean title (no emoji, no quotes, <= 70 characters).');
+      extraKeys.push('"dayTitles":{"YYYY-MM-DD":"..."}');
+      num += 1;
+    }
     if (nd.days && nd.days.length) {
-      lines.push('3) "dayNotes": for these dates ONLY (' + nd.days.join(', ') + ') write a Korean editor’s note of 2-3 warm, evocative sentences about that day’s mood and flow (<= 160 characters, no emoji, no quotes).');
+      lines.push(num + ') "dayNotes": for these dates ONLY (' + nd.days.join(', ') + ') write a Korean editor’s note of 2-3 warm, evocative sentences about that day’s mood and flow (<= 160 characters, no emoji, no quotes).');
       extraKeys.push('"dayNotes":{"YYYY-MM-DD":"..."}');
+      num += 1;
+    }
+    if (nd.title) {
+      lines.push(num + ') Whole-trip "title": 2-4 words, English or Korean, evocative, no quotes (<= 40 characters).');
+      extraKeys.push('"title":"..."');
+      num += 1;
+    }
+    if (nd.subtitle) {
+      lines.push(num + ') Whole-trip "subtitle": one short evocative Korean line (<= 80 characters, no emoji, no quotes).');
+      extraKeys.push('"subtitle":"..."');
+      num += 1;
     }
     if (nd.coverPlace) {
-      lines.push('4) Whole-trip "coverPlace": a short Korean line naming the city / region(s) of the trip for the cover PLACE line (for example "상하이 · 항저우", <= 30 characters, no country name, no emoji).');
+      lines.push(num + ') Whole-trip "coverPlace": a short Korean line naming the city / region(s) of the trip for the cover PLACE line (for example "상하이 · 항저우", <= 30 characters, no country name, no emoji).');
       extraKeys.push('"coverPlace":"..."');
+      num += 1;
     }
     if (nd.intro) {
       lines.push('   Whole-trip "intro": 2-3 warm, evocative Korean sentences introducing the whole trip for the table of contents (<= 220 characters, no emoji, no quotes).');
@@ -356,22 +381,35 @@
     lines.push('{"captions":{"p-xxxxxxx":"..."},"places":{"p-xxxxxxx":"English · 中文"}' + (extraKeys.length ? ',' + extraKeys.join(',') : '') + '}');
     lines.push('Rules:');
     lines.push('- "captions" MUST be an object with one entry for EVERY id in this batch. Each key is the exact plain id (for example "p-abc123") with NO "ID:" prefix; each value is one short warm Korean sentence (no emoji, <= 45 characters).');
-    lines.push('- Do NOT include "duplicates", "title", "subtitle" or "cover". Do not invent IDs. No markdown, no commentary.');
+    lines.push('- Do NOT include "duplicates" or "cover". Do not invent IDs. No markdown, no commentary.');
     return lines.join('\n');
   }
 
-  /** 1회차·2회차 배치들이 소개글·표지 장소를 빠뜨렸을 때 한 번만 묻는 보조 프롬프트 */
-  function tripCopyPrompt(info, needCover, needIntro) {
+  /** 보조 여행 소개글 프롬프트 — 제목·부제·표지 장소·소개글·날짜 제목/노트 중 필요한 키만 묻는다.
+      need 는 객체 { title, subtitle, coverPlace, intro, dayTitles, dayNotes } 또는 예전 방식 (needCover, needIntro) 불리언 */
+  function tripCopyPrompt(info, need, needIntro) {
+    let nd;
+    if (need && typeof need === 'object') nd = need;
+    else nd = { coverPlace: !!need, intro: !!needIntro };
     const keys = [];
-    if (needCover) keys.push('"coverPlace":"..."');
-    if (needIntro) keys.push('"intro":"..."');
+    if (nd.dayTitles) keys.push('"dayTitles":{"YYYY-MM-DD":"..."}');
+    if (nd.dayNotes) keys.push('"dayNotes":{"YYYY-MM-DD":"..."}');
+    if (nd.title) keys.push('"title":"..."');
+    if (nd.subtitle) keys.push('"subtitle":"..."');
+    if (nd.coverPlace) keys.push('"coverPlace":"..."');
+    if (nd.intro) keys.push('"intro":"..."');
+    const dates = (nd.dayTitles || nd.dayNotes) && info && Array.isArray(info.days) ? info.days.map(function (d) { return d.date; }).filter(Boolean) : [];
     return [
       'You are the photo editor of a warm editorial travel magazine (Kinfolk / Cereal mood).',
       'Write the missing whole-trip copy for this travel journal from the trip data below (JSON line).',
       JSON.stringify(info),
       'The "places" names were filled automatically from GPS and look like "English name · 中文 name" — use them to work out which city / region in China (or other country) the trip was in.',
-      needCover ? '- "coverPlace": a short KOREAN line naming the city / region(s) of the trip for the cover PLACE line, e.g. "상하이 · 항저우", "후저우 · 창싱", "제주" (translate Chinese place names into Korean; <= 30 characters, no country name, no emoji, no quotes).' : '',
-      needIntro ? '- "intro": 2-3 warm, evocative KOREAN sentences introducing the whole trip for the table of contents (<= 220 characters, no emoji, no quotes). Base it on the day titles, places and photo count above.' : '',
+      nd.title ? '- "title": whole-trip title, 2-4 words in English or Korean, evocative, no quotes (<= 40 characters).' : '',
+      nd.subtitle ? '- "subtitle": one short evocative KOREAN line for the cover (<= 80 characters, no emoji, no quotes).' : '',
+      nd.coverPlace ? '- "coverPlace": a short KOREAN line naming the city / region(s) of the trip for the cover PLACE line, e.g. "상하이 · 항저우", "후저우 · 창싱", "제주" (translate Chinese place names into Korean; <= 30 characters, no country name, no emoji, no quotes).' : '',
+      nd.intro ? '- "intro": 2-3 warm, evocative KOREAN sentences introducing the whole trip for the table of contents (<= 220 characters, no emoji, no quotes). Base it on the day titles, places and photo count above.' : '',
+      nd.dayTitles ? '- "dayTitles": for ONLY these dates (' + dates.join(', ') + ') a short poetic KOREAN title (no emoji, no quotes, <= 70 characters).' : '',
+      nd.dayNotes ? '- "dayNotes": for ONLY these dates (' + dates.join(', ') + ') a KOREAN editor’s note of 2-3 warm, evocative sentences (<= 160 characters, no emoji, no quotes).' : '',
       'Return ONLY JSON in exactly this shape: {' + keys.join(',') + '}',
       'Use exactly these key names, no markdown, no commentary.'
     ].filter(Boolean).join('\n');
@@ -519,15 +557,11 @@
     Object.keys(dt).forEach(function (d) { if (!acc.dayTitles[d]) acc.dayTitles[d] = dt[d]; });
     const dn = dayMap(res.dayNotes != null ? res.dayNotes : res.day_notes, dates);
     Object.keys(dn).forEach(function (d) { if (!acc.dayNotes[d]) acc.dayNotes[d] = dn[d]; });
+    // 여행 제목·부제 — organize·captions 둘 다 빈 값만 받는다 (이미 채워진 제목·부제는 applyJob 의 needsTitle/needsSubtitle 가 지킨다)
+    const copy = tripCopyFrom(res);
+    if (!acc.title && copy.title) acc.title = copy.title;
+    if (!acc.subtitle && copy.subtitle) acc.subtitle = copy.subtitle;
     if (!captionsOnly) {
-      if (!acc.title) {
-        const t = cleanText(res.title);
-        if (t) acc.title = t.slice(0, 80);
-      }
-      if (!acc.subtitle) {
-        const s = cleanText(res.subtitle != null ? res.subtitle : res.sub_title);
-        if (s) acc.subtitle = s.slice(0, 140);
-      }
       if (!acc.cover) {
         const cov = idKey(res.cover != null ? res.cover : res.coverId);
         if (cov && byKey.has(cov)) acc.cover = byKey.get(cov).id;
@@ -539,7 +573,6 @@
       }
     }
     // 3) 표지 장소(city) · 목차 소개글(intro) — 맨 앞에 온 값을 쓴다 (1회차·2회차 공통)
-    const copy = tripCopyFrom(res);
     if (!acc.coverPlace && copy.coverPlace) acc.coverPlace = copy.coverPlace;
     if (!acc.intro && copy.intro) acc.intro = copy.intro;
   }
@@ -571,12 +604,17 @@
       } catch (e) { acc.auxErrors = (acc.auxErrors || 0) + 1; }
     }
     const dates = uniqueDates(list);
-    // 1회차: 이 배치에 나온 모든 날짜의 제목+노트 / 2회차: 노트가 아직 비어 있는 날짜만 노트만
-    const missingDays = captionsOnly
-      ? dates.filter(function (d) { return !acc.dayNotes[d] && dayNeedsNote(trip, d); })
-      : dates.filter(function (d) { return !acc.dayTitles[d] || !acc.dayNotes[d]; });
+    // organize: 이 배치 날짜의 빠진 제목/노트 전부 / captions: 빈 제목이거나 빈 노트인 날짜만
+    const missingTitleDays = dates.filter(function (d) {
+      return !acc.dayTitles[d] && (captionsOnly ? dayNeedsTitle(trip, d) : true);
+    });
+    const missingNoteDays = dates.filter(function (d) {
+      return !acc.dayNotes[d] && (captionsOnly ? dayNeedsNote(trip, d) : true);
+    });
+    const missingDays = dates.filter(function (d) { return missingTitleDays.indexOf(d) >= 0 || missingNoteDays.indexOf(d) >= 0; });
+    const needTitles = missingTitleDays.length > 0;
     if (missingDays.length) {
-      note(label + (captionsOnly ? ' · 빠진 에디터스 노트 ' : ' · 빠진 날짜 제목·노트 ') + missingDays.length + '일만 다시 요청…', false);
+      note(label + ' · 빠진 ' + (needTitles ? '날짜 제목·노트 ' : '에디터스 노트 ') + missingDays.length + '일만 다시 요청…', false);
       await u.nextFrame();
       const daysData = missingDays.map(function (date) {
         const ps = list.filter(function (p) { return p.date === date && isKeptByAi(p, dupSet); });
@@ -593,9 +631,9 @@
       });
       const opts = { timeout: 120000 };
       try {
-        const aux = await json([{ text: notesPrompt(daysData, !captionsOnly) }], opts);
+        const aux = await json([{ text: notesPrompt(daysData, needTitles) }], opts);
         if (opts.usedModel) acc.usedModel = opts.usedModel;
-        if (!captionsOnly) {
+        if (needTitles) {
           const dt = dayMap(aux && (aux.dayTitles != null ? aux.dayTitles : aux.day_titles), missingDays);
           Object.keys(dt).forEach(function (d) { if (!acc.dayTitles[d]) acc.dayTitles[d] = dt[d]; });
         }
@@ -641,13 +679,59 @@
     return V.keptPids(day).length > 0 && !String(day.title || '').trim();
   }
 
-  /** 배치가 끝난 뒤에도 표지 장소·목차 소개글이 비어 있으면 한 번 더 묻는다 (1회차·2회차 공통, 직접 적은 값은 절대 덮지 않음).
-      응답이 비거나 실패하면 한 번 더 시도한다 */
-  async function retryTripCopy(trip, acc) {
-    const needCover = !acc.coverPlace && needsCoverPlace(trip);
-    const needIntro = !acc.intro && needsIntro(trip);
-    if (!needCover && !needIntro) return;
-    note((needCover && needIntro) ? '표지 장소·목차 소개글을 마저 쓰는 중…' : (needIntro ? '목차 소개글을 마저 쓰는 중…' : '표지 장소를 마저 쓰는 중…'), false);
+  function missingTitleDates(trip) {
+    return ((trip && trip.days) || []).filter(function (d) {
+      return V.keptPids(d).length > 0 && !String(d.title || '').trim();
+    }).map(function (d) { return d.date; });
+  }
+
+  /** 보조 응답 하나를 acc 에 합친다 — 빈 값만, 직접 고친 값·이미 채워진 값은 그대로 */
+  function mergeAuxCopy(acc, aux, need, dates) {
+    const copy = tripCopyFrom(aux);
+    if (need.title && !acc.title && copy.title) acc.title = copy.title;
+    if (need.subtitle && !acc.subtitle && copy.subtitle) acc.subtitle = copy.subtitle;
+    if (need.coverPlace && !acc.coverPlace && copy.coverPlace) acc.coverPlace = copy.coverPlace;
+    if (need.intro && !acc.intro && copy.intro) acc.intro = copy.intro;
+    if (dates && dates.length) {
+      if (need.dayTitles) {
+        const dt = dayMap(aux && (aux.dayTitles != null ? aux.dayTitles : aux.day_titles), dates);
+        Object.keys(dt).forEach(function (d) { if (!acc.dayTitles[d]) acc.dayTitles[d] = dt[d]; });
+      }
+      if (need.dayNotes) {
+        const dn = dayMap(aux && (aux.dayNotes != null ? aux.dayNotes : aux.day_notes), dates);
+        Object.keys(dn).forEach(function (d) { if (!acc.dayNotes[d]) acc.dayNotes[d] = dn[d]; });
+      }
+    }
+  }
+
+  /** 배치가 끝난 뒤에도 비어 있는 여행 글(제목·부제·표지 장소·목차 소개글 + includeDays 면 날짜 제목·노트)이 있으면 한 번 더 묻는다.
+      직접 적은 값(cityEdited·introEdited)과 이미 채워진 제목·부제·날짜 제목은 절대 덮지 않는다. 응답이 비거나 실패하면 한 번 더 시도한다 */
+  async function retryTripCopy(trip, acc, opts) {
+    const includeDays = !!(opts && opts.includeDays);
+    const dayByDate = function (date) { return (trip.days || []).find(function (d) { return d.date === date; }); };
+    const needDays = includeDays ? ((trip.days || []).filter(function (d) {
+      if (!V.keptPids(d).length) return false;
+      const nt = !String(d.title || '').trim() && !acc.dayTitles[d.date];
+      const nn = !String(d.note || '').trim() && !acc.dayNotes[d.date];
+      return nt || nn;
+    }).map(function (d) { return d.date; })) : [];
+    const need = {
+      title: !acc.title && needsTitle(trip),
+      subtitle: !acc.subtitle && needsSubtitle(trip),
+      coverPlace: !acc.coverPlace && needsCoverPlace(trip),
+      intro: !acc.intro && needsIntro(trip),
+      dayTitles: needDays.length > 0 && needDays.some(function (date) { return !acc.dayTitles[date] && dayNeedsTitle(trip, date); }),
+      dayNotes: needDays.length > 0 && needDays.some(function (date) { return !acc.dayNotes[date] && dayNeedsNote(trip, date); })
+    };
+    const any = need.title || need.subtitle || need.coverPlace || need.intro || need.dayTitles || need.dayNotes;
+    if (!any) return;
+    const parts = [];
+    if (need.title) parts.push('제목');
+    if (need.subtitle) parts.push('부제');
+    if (need.coverPlace) parts.push('표지 장소');
+    if (need.intro) parts.push('목차 소개글');
+    if (need.dayTitles || need.dayNotes) parts.push('날짜 글 ' + needDays.length + '일');
+    note(parts.join('·') + '을 마저 쓰는 중…', false);
     await u.nextFrame();
     const places = [];
     V.tripPhotos(trip).forEach(function (p) {
@@ -663,19 +747,26 @@
     });
     const info = { title: trip.title || '', subtitle: trip.subtitle || '', days: days };
     if (places.length) info.places = places;
-    const prompt = tripCopyPrompt(info, needCover, needIntro);
+    const prompt = tripCopyPrompt(info, need);
+    const send = { title: need.title, subtitle: need.subtitle, coverPlace: need.coverPlace, intro: need.intro, dayTitles: need.dayTitles, dayNotes: need.dayNotes };
+    const doneNow = function () {
+      if (need.title && !acc.title) return false;
+      if (need.subtitle && !acc.subtitle) return false;
+      if (need.coverPlace && !acc.coverPlace) return false;
+      if (need.intro && !acc.intro) return false;
+      if (need.dayTitles && needDays.some(function (d) { const day = dayByDate(d); return !acc.dayTitles[d] && !(day && String(day.title || '').trim()); })) return false;
+      if (need.dayNotes && needDays.some(function (d) { const day = dayByDate(d); return !acc.dayNotes[d] && !(day && String(day.note || '').trim()); })) return false;
+      return true;
+    };
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      if (attempt > 0) { await wait(600); note('표지 장소·목차 소개글을 한 번 더 요청하는 중…', false); }
-      const opts = { timeout: 60000 };
+      if (attempt > 0) { await wait(600); note('빈 글을 한 번 더 요청하는 중…', false); }
+      const opts2 = { timeout: 60000 };
       let aux = null;
-      try { aux = await json([{ text: prompt }], opts); }
+      try { aux = await json([{ text: prompt }], opts2); }
       catch (e) { acc.auxErrors = (acc.auxErrors || 0) + 1; return; }   // 연결·모델 오류는 json() 이 이미 재시도·예비 모델까지 마쳤다
-      if (opts.usedModel) acc.usedModel = opts.usedModel;
-      const copy = tripCopyFrom(aux);
-      if (needCover && !acc.coverPlace && copy.coverPlace) acc.coverPlace = copy.coverPlace;
-      if (needIntro && !acc.intro && copy.intro) acc.intro = copy.intro;
-      // 응답은 왔는데 필요한 키가 비어 있을 때만 한 번 더 묻는다
-      if ((!needCover || acc.coverPlace) && (!needIntro || acc.intro)) return;
+      if (opts2.usedModel) acc.usedModel = opts2.usedModel;
+      mergeAuxCopy(acc, aux, send, needDays);
+      if (doneNow()) return;
     }
   }
 
@@ -683,7 +774,7 @@
       - organize (✨ AI로 정리): 중복 분류 + 캡션(+이미 있으면 유지) + 비어 있고 직접 고치지 않은 제목·부제·표지·날짜 제목·날짜 노트·표지 장소·목차 소개글·장소 다듬기.
         수동 빼기(p.manual === 'out')는 다시 분류하지 않고, 살리기(manual === 'keep')는 중복이어도 남긴다.
       - captions (💬 캡션 채우기): p.removed·p.manual 은 손대지 않고, 빈 캡션만 채우며 이미 있는 캡션(직접 고친 것 포함)은 건드리지 않는다.
-        빈 표지 장소·목차 소개글·에디터스 노트만 보충한다 */
+        빈 제목('나의 여행' 자리표시 포함)·부제·날짜 제목·날짜 노트·표지 장소·목차 소개글만 보충한다 (이미 채워진 글·직접 고친 글은 그대로) */
   function applyJob(trip, job) {
     const acc = job.acc || {};
     const captionsOnly = normMode(job.mode) === 'captions';
@@ -746,20 +837,22 @@
         placesN += 1;
       });
     }
-    // 여행 제목·부제 — organize 에서, 비어 있을 때만 (직접 바꾼 제목·부제는 그대로)
-    if (!captionsOnly) {
-      if (acc.title && needsTitle(trip)) trip.title = acc.title;
-      if (acc.subtitle && needsSubtitle(trip)) trip.subtitle = acc.subtitle;
-    }
+    // 여행 제목·부제 — organize·captions 둘 다: 비어 있거나 '나의 여행' 자리표시일 때만 (직접 바꾼 제목·부제는 그대로)
+    let titleFilled = 0, subtitleFilled = 0;
+    if (acc.title && needsTitle(trip)) { trip.title = acc.title; titleFilled = 1; }
+    if (acc.subtitle && needsSubtitle(trip)) { trip.subtitle = acc.subtitle; subtitleFilled = 1; }
     let noteN = 0, titleN = 0;
     trip.days.forEach(function (day) {
-      const t = !captionsOnly && acc.dayTitles && acc.dayTitles[day.date];
+      const t = acc.dayTitles && acc.dayTitles[day.date];
       if (t && !String(day.title || '').trim()) { day.title = t.slice(0, 90); titleN += 1; }
       const n = acc.dayNotes && acc.dayNotes[day.date];
       if (n && !String(day.note || '').trim()) { day.note = n.slice(0, 240); noteN += 1; }
     });
     const daysMissingNote = trip.days.filter(function (d) {
       return V.keptPids(d).length > 0 && !String(d.note || '').trim();
+    }).length;
+    const daysMissingTitle = trip.days.filter(function (d) {
+      return V.keptPids(d).length > 0 && !String(d.title || '').trim();
     }).length;
     // 표지 장소(city) · 목차 소개글(intro) — 비어 있고 직접 적은 값이 아니면 채운다 (두 모드 공통)
     let coverPlaceFilled = 0, introFilled = 0, coverFromGps = 0;
@@ -792,7 +885,8 @@
       dedupDone: true, dedupAt: captionsOnly ? (prevAi.dedupAt || prevAi.at || now) : now,
       total: photos.length, kept: photos.length - out.length, duplicates: out.filter(function (p) { return p.removed === 'ai'; }).length,
       captions: captionsN, captionsFilled: captionsFilled, captionTotal: photos.length - out.length, missingCaptions: missingCaps,
-      dayNotes: noteN, dayTitles: titleN, daysMissingNote: daysMissingNote, batches: job.totalBatches || 0,
+      dayNotes: noteN, dayTitles: titleN, daysMissingNote: daysMissingNote, daysMissingTitle: daysMissingTitle,
+      titleFilled: titleFilled, subtitleFilled: subtitleFilled, batches: job.totalBatches || 0,
       manualOut: out.filter(function (p) { return p.removed === 'manual'; }).length,
       places: placesN, dupGuarded: acc.dupGuarded || 0, dupGuardedIds: acc.dupGuardedIds || 0,
       coverPlace: coverPlaceFilled || coverFromGps, coverPlaceFrom: coverPlaceFilled ? 'ai' : (coverFromGps ? 'gps' : ''), intro: introFilled
@@ -828,11 +922,15 @@
     const ids = job.photoIds.filter(function (id) { return state.photos.get(id); });
     const batches = u.chunk(ids, bs);
     job.totalBatches = batches.length;
+    const totalPhotos = ids.length;
     const acc = job.acc;
 
     for (let bi = job.doneBatches || 0; bi < batches.length; bi += 1) {
       const list = batches[bi].map(function (id) { return state.photos.get(id); }).filter(Boolean);
-      const label = '배치 ' + (bi + 1) + '/' + batches.length;
+      // 사용자에게 보이는 진행 문구는 배치 번호가 아니라 실제 사진 장수 기준: "40 / 120장"
+      const doneBefore = Math.min(bi * bs, totalPhotos);
+      const doneAfter = Math.min(doneBefore + list.length, totalPhotos);
+      const label = doneBefore + ' / ' + totalPhotos + '장';
 
       // 1) 이 배치 사진의 360px 썸네일 (한 장씩 만들고 바로 버린다)
       const imgParts = new Map();
@@ -841,20 +939,24 @@
         if (ip) imgParts.set(list[k].id, ip);
         if (k === 0 || k === list.length - 1 || k % 4 === 3) {
           note(label + ' · 사진 준비 ' + (k + 1) + '/' + list.length, false);
-          if (V.aiUI) V.aiUI.button('✨ 사진 준비 ' + (k + 1) + '/' + list.length + '…', true);
+          if (V.aiUI) V.aiUI.button((captionsOnly ? '💬 사진 준비 ' : '✨ 사진 준비 ') + Math.min(doneBefore + k + 1, totalPhotos) + ' / ' + totalPhotos + '장…', true);
           await u.nextFrame();
         }
       }
       if (!imgParts.size) throw { code: 'no_thumbs' };
 
       // 2) 배치 호출 — organize 는 중복 분류+전체 편집, captions 는 빈 캡션만 (duplicates 를 묻지 않는다)
-      note(label + (captionsOnly ? ' · AI가 빈 캡션을 쓰는 중…' : ' · AI가 중복·연속촬영 컷을 가려내고 캡션을 쓰는 중…'), false);
-      if (V.aiUI) V.aiUI.button((captionsOnly ? '💬 캡션 쓰는 중 (' : '✨ AI 정리 중 (') + (bi + 1) + '/' + batches.length + ')…', true);
+      note(label + (captionsOnly ? ' 캡션 채우는 중…' : ' 정리 중…'), false);
+      if (V.aiUI) V.aiUI.button((captionsOnly ? '💬 캡션 쓰는 중 (' : '✨ AI 정리 중 (') + label + ')…', true);
       await u.nextFrame();
+      const batchDates = uniqueDates(list);
       const need = {
-        days: captionsOnly ? uniqueDates(list).filter(function (d) { return !acc.dayNotes[d] && dayNeedsNote(trip, d); }) : [],
+        days: captionsOnly ? batchDates.filter(function (d) { return !acc.dayNotes[d] && dayNeedsNote(trip, d); }) : [],
+        dayTitles: captionsOnly ? batchDates.filter(function (d) { return !acc.dayTitles[d] && dayNeedsTitle(trip, d); }) : [],
         intro: !captionsOnly ? false : (!acc.intro && needsIntro(trip)),
-        coverPlace: !captionsOnly ? false : (!acc.coverPlace && needsCoverPlace(trip))
+        coverPlace: !captionsOnly ? false : (!acc.coverPlace && needsCoverPlace(trip)),
+        title: !captionsOnly ? false : (!acc.title && needsTitle(trip)),
+        subtitle: !captionsOnly ? false : (!acc.subtitle && needsSubtitle(trip))
       };
       const promptText = captionsOnly
         ? captionOnlyPrompt(bi, batches.length, list.length, need)
@@ -875,11 +977,11 @@
       job.updatedAt = Date.now();
       await V.saveNow();
       if (V.aiUI && V.aiUI.job) V.aiUI.job(job);
-      note(label + ' 저장했어요 — 다음 배치로 넘어가요…', false);
+      note(doneAfter + ' / ' + totalPhotos + '장 저장했어요' + (bi < batches.length - 1 ? ' — 다음으로 넘어가요…' : ' — 마무리하는 중…'), false);
       if (bi < batches.length - 1) await wait(gapMs());
     }
 
-    // 6) 배치들이 표지 장소·목차 소개글을 빠뜨렸으면 한 번 더 묻는다
+    // 6) 배치들이 표지 장소·목차 소개글·빈 제목/부제를 빠뜨렸으면 한 번 더 묻는다
     await retryTripCopy(trip, acc);
 
     const summary = applyJob(trip, job);
@@ -902,44 +1004,22 @@
       return V.keptPids(d).length > 0 && !String(d.note || '').trim();
     }).map(function (d) { return d.date; });
   }
-  /** 날짜별 보조 노트 요청 데이터 */
-  function dayItems(trip, dates, list, acc) {
-    return dates.map(function (date) {
-      const ps = (list || V.tripPhotos(trip)).filter(function (p) { return p.date === date && !p.removed; });
-      const item = { date: date, photos: ps.length };
-      const day = (trip.days || []).find(function (d) { return d.date === date; });
-      if (day && day.title) item.title = day.title;
-      if (day && day.note) item.note = String(day.note).slice(0, 80);
-      const places = [];
-      ps.forEach(function (p) { const pl = String(p.place || '').trim(); if (pl && places.indexOf(pl) < 0) places.push(pl); });
-      if (places.length) item.places = places.slice(0, 4);
-      if (acc) {
-        const caps = ps.map(function (p) { return (acc.captions && acc.captions[idKey(p.id)]) || ''; }).filter(Boolean).slice(0, 5);
-        if (caps.length) item.captions = caps;
-      }
-      return item;
-    });
-  }
-  /** 빈 에디터스 노트만 보조 호출로 채운다 (💬 캡션 채우기 — 보낼 빈 캡션이 없을 때) */
-  async function fillDayNotes(trip, acc, dates) {
-    if (!dates || !dates.length) return;
-    note('빈 에디터스 노트 ' + dates.length + '일을 쓰는 중…', false);
-    await u.nextFrame();
-    const opts = { timeout: 120000 };
-    try {
-      const aux = await json([{ text: notesPrompt(dayItems(trip, dates, null, null), false) }], opts);
-      if (opts.usedModel) acc.usedModel = opts.usedModel;
-      const dn = dayMap(aux && (aux.dayNotes != null ? aux.dayNotes : aux.day_notes), dates);
-      Object.keys(dn).forEach(function (d) { if (!acc.dayNotes[d]) acc.dayNotes[d] = dn[d]; });
-    } catch (e) { acc.auxErrors = (acc.auxErrors || 0) + 1; }
-  }
 
-  /** 💬 캡션 채우기 — 빈 캡션이 하나도 없을 때: 배치 호출 없이 빈 표지 장소·목차 소개글·에디터스 노트만 보조 호출로 채운다 */
+  /** 💬 캡션 채우기 — 빈 캡션이 하나도 없을 때: 배치 호출 없이 빈 제목·부제·날짜 제목·에디터스 노트·표지 장소·목차 소개글만 보조 호출로 채운다 */
   async function fillBlankCopyOnly(trip, toastMsg) {
     const missingDays = missingNoteDates(trip);
+    const missTitles = missingTitleDates(trip);
+    const needTitle = needsTitle(trip);
+    const needSubtitle = needsSubtitle(trip);
     const needCover = needsCoverPlace(trip);
     const needIntro = needsIntro(trip);
-    const parts = [needCover ? '표지 장소' : '', needIntro ? '목차 소개글' : '', missingDays.length ? '에디터스 노트 ' + missingDays.length + '일' : ''].filter(Boolean);
+    const parts = [];
+    if (needTitle) parts.push('여행 제목');
+    if (needSubtitle) parts.push('부제');
+    if (missTitles.length) parts.push('날짜 제목 ' + missTitles.length + '일');
+    if (missingDays.length) parts.push('에디터스 노트 ' + missingDays.length + '일');
+    if (needCover) parts.push('표지 장소');
+    if (needIntro) parts.push('목차 소개글');
     const head = toastMsg || '모든 사진에 캡션이 있어요';
     if (!parts.length) {
       note(head + ' — 채울 빈 글도 없어요.', false);
@@ -954,17 +1034,27 @@
     if (V.toast) V.toast(head + ' — 빈 글만 채워요');
     const acc = newAcc();
     try {
-      if (missingDays.length) await fillDayNotes(trip, acc, missingDays);
-      await retryTripCopy(trip, acc);
+      await retryTripCopy(trip, acc, { includeDays: true });
       const summary = applyJob(trip, { mode: 'captions', acc: acc, totalBatches: 0 });
       await V.saveNow();
       busy = false;
       if (V.renderBook) V.renderBook();
       if (V.aiUI && V.aiUI.render) V.aiUI.render();
-      const copyNote = (summary.coverPlace ? ' · 표지 장소' : '') + (summary.intro ? ' · 목차 소개글' : '');
-      const dn = summary.dayNotes ? ' · 에디터스 노트 ' + summary.dayNotes + '일' : '';
-      note('✨ ' + head + ' · 빈 글을 채웠어요' + dn + copyNote, false);
-      if (V.toast) V.toast(head + ' · 빈 글을 채웠어요' + dn + copyNote);
+      const copyParts = [];
+      if (summary.titleFilled) copyParts.push('제목');
+      if (summary.subtitleFilled) copyParts.push('부제');
+      if (summary.dayTitles) copyParts.push('날짜 제목 ' + summary.dayTitles + '일');
+      if (summary.dayNotes) copyParts.push('에디터스 노트 ' + summary.dayNotes + '일');
+      if (summary.coverPlace) copyParts.push('표지 장소');
+      if (summary.intro) copyParts.push('목차 소개글');
+      if (!copyParts.length) {
+        note('⚠️ 빈 글을 채우지 못했어요 — 잠시 후 다시 눌러 주세요.', true);
+        if (V.toast) V.toast('빈 글을 채우지 못했어요');
+        return;
+      }
+      const dn = ' · ' + copyParts.join(' · ');
+      note('✨ ' + head + ' · 빈 글을 채웠어요' + dn, false);
+      if (V.toast) V.toast(head + ' · 빈 글을 채웠어요' + dn);
     } catch (e) {
       busy = false;
       if (V.aiUI && V.aiUI.render) V.aiUI.render();
@@ -1049,54 +1139,65 @@
     const job = trip.aiJob;
 
     if (err) {
-      const done = (job && job.doneBatches) || 0, total = (job && job.totalBatches) || 1;
+      const done = (job && job.doneBatches) || 0;
+      const bs = (job && job.batchSize) || BATCH_SIZE;
+      const totalPhotos = (job && Array.isArray(job.photoIds)) ? job.photoIds.length : 0;
+      const donePhotos = Math.min(done * bs, totalPhotos);
       const code = (err && err.code) || 'failed';
       const what = (job && normMode(job.mode) === 'captions') ? '캡션 채우기' : 'AI 정리';
       const reason = (code === 'no_thumbs')
         ? '사진 썸네일을 읽지 못했어요 — Worker 주소가 올바른지 확인해 주세요.'
         : what + '를 멈췄어요 — ' + errorText(err);
-      if (done > 0) note(reason + ' · 배치 ' + done + '/' + total + '까지 저장했어요. 「이어서 완료하기」로 그다음 배치부터 이어서 할 수 있어요.', true);
-      else note(reason + ' · 「이어서 완료하기」를 누르면 처음 배치부터 다시 시작해요.', true);
-      if (V.toast) V.toast(done > 0 ? (what + '를 멈췄어요 — 배치 ' + done + '/' + total + '까지 저장됨') : (what + '를 시작하지 못했어요'));
+      if (done > 0) note(reason + ' · ' + donePhotos + ' / ' + totalPhotos + '장까지 저장했어요. 「이어서 완료하기」로 그다음부터 이어서 할 수 있어요.', true);
+      else note(reason + ' · 「이어서 완료하기」를 누르면 처음부터 다시 시작해요.', true);
+      if (V.toast) V.toast(done > 0 ? (what + '를 멈췄어요 — ' + donePhotos + ' / ' + totalPhotos + '장까지 저장됨') : (what + '를 시작하지 못했어요'));
       return;
     }
 
-    // 완료 — 거짓 성공 방지: 빈 캡션·빈 노트가 남아 있으면 성공이라고 말하지 않는다
-    const guardNote = ai.dupGuarded ? (' · ⚠ 과잉 중복 응답 ' + ai.dupGuarded + '배치는 빼지 않고 모두 남겼어요') : '';
-    const copyNote = (ai.coverPlace ? ' · 표지 장소' : '') + (ai.intro ? ' · 목차 소개글' : '');
+    // 완료 — 거짓 성공 방지: 빈 캡션·빈 노트·빈 날짜 제목이 남아 있으면 성공이라고 말하지 않는다
+    const guardNote = ai.dupGuarded ? (' · ⚠ 과잉 중복 응답 ' + ai.dupGuarded + '번은 빼지 않고 모두 남겼어요') : '';
+    const copyNote = (ai.titleFilled ? ' · 제목' : '') + (ai.subtitleFilled ? ' · 부제' : '') + (ai.coverPlace ? ' · 표지 장소' : '') + (ai.intro ? ' · 목차 소개글' : '');
+    const titlePart = ai.dayTitles ? ' · 날짜 제목 ' + ai.dayTitles + '일' : '';
     const notesPart = ai.dayNotes ? ' · 에디터스 노트 ' + ai.dayNotes + '일' : '';
+    const missingDayTitle = ai.daysMissingTitle || 0;
     if (ai.mode === 'captions') {
-      if (ai.missingCaptions === 0 && ai.daysMissingNote === 0) {
-        note('✨ 빈 캡션 ' + ai.captionsFilled + '장을 채웠어요 · 빼기·살리기와 중복 분류는 그대로' + notesPart + (ai.places ? ' · 장소 ' + ai.places + '곳' : '') + copyNote, false);
+      if (ai.missingCaptions === 0 && ai.daysMissingNote === 0 && missingDayTitle === 0) {
+        note('✨ 빈 캡션 ' + ai.captionsFilled + '장을 채웠어요 · 빼기·살리기와 중복 분류는 그대로' + titlePart + notesPart + (ai.places ? ' · 장소 ' + ai.places + '곳' : '') + copyNote, false);
         if (V.toast) V.toast('💬 빈 캡션 ' + ai.captionsFilled + '장을 채웠어요 — 빼기·살리기는 그대로예요');
       } else {
         const bits = [];
         if (ai.missingCaptions) bits.push('캡션 ' + ai.missingCaptions + '장');
+        if (missingDayTitle) bits.push('날짜 제목 ' + missingDayTitle + '일');
         if (ai.daysMissingNote) bits.push('에디터스 노트 ' + ai.daysMissingNote + '일');
         note('⚠️ 캡션 채우기는 끝났지만 ' + bits.join(' · ') + '이 비어 있어요 — 다시 누르면 빈 곳을 채웁니다.', true);
         if (V.toast) V.toast('캡션이 일부 비어 있어요 — 다시 누르면 채워요');
       }
       return;
     }
-    if (ai.missingCaptions === 0 && ai.daysMissingNote === 0) {
-      note('✨ AI가 중복 ' + ai.duplicates + '장만 빼고 ' + ai.kept + '장을 남겼어요 · 캡션 ' + ai.captions + '장' + notesPart + (ai.places ? ' · 장소 ' + ai.places + '곳' : '') + copyNote + guardNote, false);
+    if (ai.missingCaptions === 0 && ai.daysMissingNote === 0 && missingDayTitle === 0) {
+      note('✨ AI가 중복 ' + ai.duplicates + '장만 빼고 ' + ai.kept + '장을 남겼어요 · 캡션 ' + ai.captions + '장' + titlePart + notesPart + (ai.places ? ' · 장소 ' + ai.places + '곳' : '') + copyNote + guardNote, false);
       if (V.toast) V.toast('✨ AI가 중복 ' + ai.duplicates + '장을 빼고 ' + ai.kept + '장의 저널을 썼어요');
     } else {
       const bits = [];
       if (ai.missingCaptions) bits.push('캡션 ' + ai.missingCaptions + '장');
+      if (missingDayTitle) bits.push('날짜 제목 ' + missingDayTitle + '일');
       if (ai.daysMissingNote) bits.push('에디터스 노트 ' + ai.daysMissingNote + '일');
       note('⚠️ AI 정리는 끝났지만 ' + bits.join(' · ') + '이 비어 있어요 — 다시 누르면 빈 곳을 채웁니다.' + guardNote, true);
       if (V.toast) V.toast('AI 정리가 끝났지만 ' + bits.join(' · ') + '이 비어 있어요');
     }
   }
 
-  /** 진행 중인 체크포인트가 있으면 이어하기 상태 — mode 는 저장된 작업의 원래 모드 */
+  /** 진행 중인 체크포인트가 있으면 이어하기 상태 — mode 는 저장된 작업의 원래 모드,
+      donePhotos/totalPhotos 는 배치가 아니라 실제 사진 장수 */
   function jobState(trip) {
     const job = trip && trip.aiJob;
     if (!job) return null;
     const done = job.doneBatches || 0;
-    const total = job.totalBatches || Math.ceil((job.photoIds || []).length / (job.batchSize || BATCH_SIZE)) || 1;
-    return { done: done, total: total, resumable: done < total || done > 0, mode: normMode(job.mode) };
+    const bs = job.batchSize || BATCH_SIZE;
+    const totalPhotos = Array.isArray(job.photoIds) ? job.photoIds.length : 0;
+    const total = job.totalBatches || Math.ceil(totalPhotos / bs) || 1;
+    const donePhotos = Math.min(done * bs, totalPhotos);
+    return { done: done, total: total, donePhotos: donePhotos, totalPhotos: totalPhotos, resumable: done < total || done > 0, mode: normMode(job.mode) };
   }
 
   const api = {
@@ -1109,7 +1210,7 @@
     mergeBatch: mergeBatch, retryMissing: retryMissing, retryTripCopy: retryTripCopy, applyJob: applyJob,
     normMode: normMode, needsTitle: needsTitle, needsSubtitle: needsSubtitle, needsCover: needsCover,
     needsIntro: needsIntro, needsCoverPlace: needsCoverPlace, dayNeedsNote: dayNeedsNote, dayNeedsTitle: dayNeedsTitle,
-    organizeTargets: organizeTargets, captionTargets: captionTargets, missingNoteDates: missingNoteDates,
+    organizeTargets: organizeTargets, captionTargets: captionTargets, missingNoteDates: missingNoteDates, missingTitleDates: missingTitleDates,
     batchPrompt: batchPrompt, captionOnlyPrompt: captionOnlyPrompt, tripCopyPrompt: tripCopyPrompt,
     captionPrompt: captionPrompt, notesPrompt: notesPrompt, metaLine: metaLine,
     allPhotosByTime: allPhotosByTime, startOrResume: startOrResume, isBusy: isBusy, jobState: jobState

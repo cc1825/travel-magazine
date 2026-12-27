@@ -59,7 +59,7 @@
   const book = $('#book');
   const dots = $('#dots'), pageNow = $('#pageNow'), pageTotal = $('#pageTotal'), topChapter = $('#topChapter');
   const btnPrev = $('#btnPrev'), btnNext = $('#btnNext'), btnPrevSide = $('#btnPrevSide'), btnNextSide = $('#btnNextSide');
-  const btnManage = $('#btnManage'), btnPrint = $('#btnPrint'), btnLibrary = $('#btnLibrary');
+  const btnManage = $('#btnManage'), btnSlide = $('#btnSlide'), btnLibrary = $('#btnLibrary');
   const photoSheet = $('#photoSheet'), librarySheet = $('#librarySheet'), uploadSheet = $('#uploadSheet'), manageSheet = $('#manageSheet');
   const psImg = $('#psImg'), psIndex = $('#psIndex'), psGps = $('#psGps');
   const psPlace = $('#psPlace'), psCaption = $('#psCaption'), psDate = $('#psDate');
@@ -82,6 +82,12 @@
     resumeRow: $('#aiResumeRow'), resume: $('#aiRunResume'), resumeSub: $('#aiResumeSub'),
     keyOpen: $('#aiKeyOpen'), keyPanel: $('#aiKeyPanel'), keyInput: $('#aiKeyInput'), model: $('#aiModelInput'),
     gpNote: $('#mgGpNote')
+  };
+  const slideOverlay = $('#slideOverlay');
+  const slideEls = {
+    stage: $('#slideStage'), layerA: $('#slideLayerA'), layerB: $('#slideLayerB'), imgA: $('#slideImgA'), imgB: $('#slideImgB'),
+    count: $('#slideCount'), close: $('#slideClose'), prev: $('#slidePrev'), next: $('#slideNext'), play: $('#slidePlay'),
+    day: $('#slideDay'), place: $('#slidePlace'), text: $('#slideText')
   };
   const mqDesktop = window.matchMedia('(min-width: 900px)');
   const upEls = { kicker: $('#upKicker'), title: $('#upTitle'), context: $('#upContext') };
@@ -212,6 +218,7 @@
     return all;
   }
   async function loadTrip(id) {
+    if (slide.open) closeSlideshow();
     let trip = await db.get('trips', id);
     if (!trip) { const all = await refreshTrips(); trip = all[0]; }
     if (!trip) { await seedSample(); trip = await db.get('trips', SAMPLE_ID); }
@@ -1634,7 +1641,7 @@
     // 두 AI 버튼은 항상 같은 이름으로 상시 노출 — 스스로 이름을 바꾸지 않는다 (v17)
     if (js) {
       mgEls.resumeRow.hidden = false;
-      mgEls.resume.textContent = '▶ 이어서 완료하기 (' + (js.done + 1) + '/' + js.total + ' 배치부터)';
+      mgEls.resume.textContent = '▶ 이어서 완료하기 (' + js.donePhotos + ' / ' + js.totalPhotos + '장 완료)';
       mgEls.resumeSub.textContent = js.mode === 'captions' ? '💬 캡션 채우기' : '✨ AI로 정리';
       mgEls.resume.disabled = busyNow;
     } else {
@@ -1647,9 +1654,9 @@
       mgEls.runOrganize.disabled = lock;
       mgEls.runCaptions.disabled = lock;
       mgEls.runOrganize.title = '사진 전체를 보고 중복·연속촬영 컷만 빼고, 캡션을 쓰고 빈 제목·부제·표지·표지 장소·목차 소개글·날짜 제목·날짜 노트·장소를 채웁니다 (직접 고친 글·빼기·살리기는 그대로)';
-      mgEls.runCaptions.title = '중복 분류·빼기·살리기는 그대로 두고, 빈 캡션과 빈 표지 장소·목차 소개글·에디터스 노트만 채웁니다 (이미 있는 글은 유지)';
+      mgEls.runCaptions.title = '중복 분류·빼기·살리기는 그대로 두고, 빈 캡션과 빈 제목·부제·날짜 제목·표지 장소·목차 소개글·에디터스 노트만 채웁니다 (이미 있는 글은 유지)';
       if (!aiNoteText && js) {
-        aiNoteText = (js.mode === 'captions' ? '캡션 채우기' : 'AI 정리') + '가 배치 ' + js.done + '/' + js.total + '까지 저장돼 있어요 — 「이어서 완료하기」를 누르면 그다음 배치부터 이어서 완료해요.';
+        aiNoteText = (js.mode === 'captions' ? '캡션 채우기' : 'AI 정리') + '가 ' + js.donePhotos + ' / ' + js.totalPhotos + '장까지 저장돼 있어요 — 「이어서 완료하기」를 누르면 이어서 완료해요.';
         aiNoteError = false;
       }
     }
@@ -1918,6 +1925,130 @@
   }
 
   /* ------------------------------------------------------------------------
+     10-B. 풀스크린 슬라이드쇼 (v18)
+     ------------------------------------------------------------------------
+     - 유지(빼기 제외) 사진을 날짜·순서대로 어두운 전체 화면(#14110e)에서 크로스페이드 + 미세한 Ken Burns 로.
+     - 기본 4초 자동 넘김 · 일시정지/재생 · 이전/다음 · 카운터 · 닫기 · 화면 탭으로 컨트롤 표시/숨김.
+     - 좌우 스와이프·키보드 ←/→/Space/Escape 지원. 깨진 사진은 img[data-pid] 로 전역 error 핸들러가 blobs 에서 복구한다. */
+  const SLIDE_MS = 4000;
+  const slide = { open: false, list: [], index: 0, playing: true, timer: null, front: 'a', chromeHidden: false, token: 0, swipedAt: 0 };
+  function slideshowPhotos() {
+    if (!state.trip) return [];
+    return tripPhotos(state.trip).filter(isKeptPhoto);
+  }
+  function slideDayLabel(p) {
+    const days = (state.trip && state.trip.days) || [];
+    const di = days.findIndex(function (d) { return d.date === p.date || (d.photos || []).indexOf(p.id) >= 0; });
+    const shortDate = p.date ? u.dateShort(p.date) : '';
+    if (di < 0) return shortDate;
+    return 'DAY ' + pad2(di + 1) + (shortDate ? ' · ' + shortDate : '');
+  }
+  function slideLayer(name) { return name === 'a' ? slideEls.layerA : slideEls.layerB; }
+  function slideImg(name) { return name === 'a' ? slideEls.imgA : slideEls.imgB; }
+  function slideSchedule() {
+    clearTimeout(slide.timer);
+    slide.timer = null;
+    if (!slide.open || !slide.playing || slide.list.length < 2) return;
+    slide.timer = setTimeout(function () { slideShow(slide.index + 1, 1); }, SLIDE_MS);
+  }
+  function paintSlideCaption(p) {
+    const day = slideDayLabel(p);
+    slideEls.day.textContent = day;
+    slideEls.day.hidden = !day;
+    const place = String(p.place || '').trim();
+    slideEls.place.textContent = place;
+    slideEls.place.hidden = !place;
+    const cap = String(p.caption || '').trim();
+    slideEls.text.textContent = cap;
+    slideEls.text.hidden = !cap;
+    slideEls.count.textContent = (slide.index + 1) + ' / ' + slide.list.length;
+  }
+  function paintSlidePlay() {
+    slideEls.play.textContent = slide.playing ? '⏸ 일시정지' : '▶ 재생';
+    slideEls.play.setAttribute('aria-label', slide.playing ? '일시정지' : '재생');
+    slideOverlay.classList.toggle('is-paused', !slide.playing);
+  }
+  function slideShow(index) {
+    const n = slide.list.length;
+    if (!n) return;
+    slide.index = ((index % n) + n) % n;
+    const p = slide.list[slide.index];
+    const back = slide.front === 'a' ? 'b' : 'a';
+    const imgEl = slideImg(back);
+    const token = ++slide.token;
+    slide.front = back;
+    imgEl.dataset.pid = p.id;
+    imgEl.alt = p.caption || p.place || '여행 사진';
+    imgEl.classList.remove('kb-a', 'kb-b');
+    imgEl.src = V.photo.src(p);
+    void imgEl.offsetWidth; // Ken Burns 애니메이션을 처음부터 다시 시작
+    imgEl.classList.add(slide.index % 2 === 0 ? 'kb-a' : 'kb-b');
+    const reveal = function () {
+      if (token !== slide.token) return;
+      slideEls.layerA.classList.toggle('is-active', back === 'a');
+      slideEls.layerB.classList.toggle('is-active', back === 'b');
+      if (V.photo && V.photo.checkDom) V.photo.checkDom(slideOverlay);
+    };
+    // 디코드를 기다리지 않고 60ms 뒤 크로스페이드 시작 (디코드가 끝나면 더 빠르게 · 오류가 나도 멈추지 않게)
+    setTimeout(reveal, 60);
+    if (imgEl.decode) imgEl.decode().then(reveal, reveal);
+    paintSlideCaption(p);
+    slideOverlay.dataset.index = String(slide.index);
+    slideSchedule();
+  }
+  function openSlideshow() {
+    if (!state.trip) return;
+    const list = slideshowPhotos();
+    if (!list.length) { toast('슬라이드쇼로 볼 사진이 없어요'); return; }
+    if (!manageSheet.hidden) closeManageSheet();
+    if (!photoSheet.hidden) closePhotoSheet();
+    if (!pinSheet.hidden) closePinSheet();
+    if (!uploadSheet.hidden) closeUploadSheet();
+    if (!librarySheet.hidden) closeLibrary();
+    slide.list = list;
+    slide.index = 0;
+    slide.playing = true;
+    slide.chromeHidden = false;
+    slide.front = 'a';
+    slide.token += 1;
+    slideEls.layerA.classList.remove('is-active');
+    slideEls.layerB.classList.remove('is-active');
+    slideEls.imgA.removeAttribute('data-pid');
+    slideEls.imgB.removeAttribute('data-pid');
+    slideOverlay.hidden = false;
+    slide.open = true;
+    slideOverlay.classList.remove('chrome-hidden');
+    paintSlidePlay();
+    slideShow(0);
+  }
+  function closeSlideshow() {
+    if (!slide.open && slideOverlay.hidden) return;
+    slide.open = false;
+    clearTimeout(slide.timer); slide.timer = null;
+    slide.token += 1;
+    slideOverlay.hidden = true;
+    slideOverlay.classList.remove('chrome-hidden', 'is-paused');
+    slideEls.layerA.classList.remove('is-active');
+    slideEls.layerB.classList.remove('is-active');
+    slideEls.imgA.removeAttribute('data-pid'); slideEls.imgB.removeAttribute('data-pid');
+    slideEls.imgA.removeAttribute('src'); slideEls.imgB.removeAttribute('src');
+    slide.list = [];
+    slide.playing = false;
+  }
+  function toggleSlidePlay() {
+    if (!slide.open) return;
+    slide.playing = !slide.playing;
+    paintSlidePlay();
+    slideSchedule();
+  }
+  function slideNext() { if (slide.open) slideShow(slide.index + 1); }
+  function slidePrev() { if (slide.open) slideShow(slide.index - 1); }
+  function toggleSlideChrome() {
+    slide.chromeHidden = !slide.chromeHidden;
+    slideOverlay.classList.toggle('chrome-hidden', slide.chromeHidden);
+  }
+
+  /* ------------------------------------------------------------------------
      11. 이벤트 · 시작
      ------------------------------------------------------------------------ */
   let toastTimer = null;
@@ -1958,7 +2089,7 @@
       const target = Number(b.dataset.step);
       setStep(target, target < currentStep() ? 'prev' : 'next');
     });
-    btnPrint.addEventListener('click', printBook);
+    btnSlide.addEventListener('click', openSlideshow);
     btnManage.addEventListener('click', openManageSheet);
     V.upload.bind();
 
@@ -2062,6 +2193,7 @@
       const covBtn = e.target.closest('[data-mg-cover]');
       if (covBtn) { mgSetCover(covBtn.dataset.mgCover); return; }
       if (e.target.closest('#mgAdd')) { closeManageSheet(); openUploadSheet('append'); return; }
+      if (e.target.closest('#mgPdf')) { printBook(); return; }
       if (e.target.closest('#mgDone')) { closeManageSheet(); return; }
       if (e.target.closest('#aiRunOrganize')) { V.ai.startOrResume('organize'); return; }
       if (e.target.closest('#aiRunCaptions')) { V.ai.startOrResume('captions'); return; }
@@ -2075,6 +2207,35 @@
       if (e.target.closest('#aiKeyTest')) { testKey(); return; }
       if (e.target.closest('#aiKeyClear')) { clearKeyClick(); return; }
     });
+
+    // slideshow overlay (컨트롤 · 스와이프 · 화면 탭으로 컨트롤 표시/숨김)
+    slideOverlay.addEventListener('click', function (e) {
+      if (e.target.closest('#slideClose')) { closeSlideshow(); return; }
+      if (e.target.closest('#slidePrev')) { slidePrev(); return; }
+      if (e.target.closest('#slideNext')) { slideNext(); return; }
+      if (e.target.closest('#slidePlay')) { toggleSlidePlay(); return; }
+      if (e.target.closest('.slide-chrome')) return;
+      if (Date.now() - slide.swipedAt < 450) return;   // 터치 tap 은 touchend 에서 한 번만 처리
+      toggleSlideChrome();
+    });
+    let slideTouch = null;
+    slideOverlay.addEventListener('touchstart', function (e) {
+      if (e.touches.length !== 1 || (e.target.closest && e.target.closest('button'))) { slideTouch = null; return; }
+      slideTouch = { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now() };
+    }, { passive: true });
+    slideOverlay.addEventListener('touchend', function (e) {
+      if (!slideTouch) return;
+      const t = e.changedTouches[0];
+      const dx = t.clientX - slideTouch.x, dy = t.clientY - slideTouch.y, dt = Date.now() - slideTouch.t;
+      slideTouch = null;
+      if (Math.abs(dx) > 46 && Math.abs(dx) > Math.abs(dy) * 1.3) {
+        slide.swipedAt = Date.now();
+        if (dx < 0) slideNext(); else slidePrev();
+      } else if (dt < 350 && Math.abs(dx) < 12 && Math.abs(dy) < 12) {
+        slide.swipedAt = Date.now();
+        toggleSlideChrome();
+      }
+    }, { passive: true });
 
     // library sheet
     librarySheet.addEventListener('click', function (e) {
@@ -2125,6 +2286,13 @@
 
     // keyboard
     document.addEventListener('keydown', function (e) {
+      if (slide.open) {
+        if (e.key === 'Escape') { e.preventDefault(); closeSlideshow(); return; }
+        if (e.key === 'ArrowRight') { e.preventDefault(); slideNext(); return; }
+        if (e.key === 'ArrowLeft') { e.preventDefault(); slidePrev(); return; }
+        if (e.key === ' ' || e.key === 'Spacebar' || e.code === 'Space') { e.preventDefault(); toggleSlidePlay(); return; }
+        return;
+      }
       if (e.key === 'Escape') {
         if (!pinSheet.hidden) { closePinSheet(); return; }
         if (!uploadSheet.hidden) { closeUploadSheet(); return; }
@@ -2279,6 +2447,8 @@
       openUploadSheet: openUploadSheet, paintUploadSheet: paintUploadSheet, closeUploadSheet: closeUploadSheet,
       openLibrary: openLibrary, closeLibrary: closeLibrary, renderLibrary: renderLibrary,
       printBook: printBook, buildPrint: buildPrint, applyNavigation: applyNavigation,
+      openSlideshow: openSlideshow, closeSlideshow: closeSlideshow, slideNext: slideNext, slidePrev: slidePrev,
+      toggleSlidePlay: toggleSlidePlay, slideshowPhotos: slideshowPhotos, slideState: slide,
       isKeptPhoto: isKeptPhoto, keptPids: keptPids, tripPhotos: tripPhotos,
       mgSetOut: mgSetOut, mgSetKeep: mgSetKeep, mgSetCover: mgSetCover, parseLatLng: parseLatLng,
       placeGroup: placeGroup, applyPlaceToGroup: applyPlaceToGroup, openPhotoSheet: openPhotoSheet, closePhotoSheet: closePhotoSheet,

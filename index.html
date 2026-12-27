@@ -35,8 +35,8 @@
         <button id="btnManage" class="btn-ghost" type="button" title="사진 관리 · 빼기 · 표지 · 사진 추가">
           <span class="lbl-long">사진 관리</span><span class="lbl-short">사진 관리</span>
         </button>
-        <button id="btnPrint" class="btn-ghost" type="button" title="PDF 저장 · 인쇄">
-          <span class="lbl-long">PDF / 인쇄</span><span class="lbl-short">PDF</span>
+        <button id="btnSlide" class="btn-ghost" type="button" title="슬라이드쇼 · 전체 화면으로 보기">
+          <span class="lbl-long">▶ 슬라이드</span><span class="lbl-short">▶ 슬라이드</span>
         </button>
       </div>
     </header>
@@ -200,7 +200,7 @@
           <button class="ai-run ai-run-soft" id="aiRunCaptions" type="button">💬 캡션 채우기</button>
         </div>
         <p class="ai-sub" id="aiSub">정리: 중복 제외 + 전체 / 캡션 채우기: 중복 안 건드리고 빈 글만</p>
-        <p class="ai-hint" id="aiHint">Gemini API 키를 넣으면 AI가 사진을 시간순으로 살펴봐요. <b>✨ AI로 정리</b>는 중복·연속촬영 컷을 빼고 캡션·제목·장소·표지까지 쓰고, <b>💬 캡션 채우기</b>는 빼기·중복 분류는 그대로 두고 빈 캡션과 빈 글만 채워요. 40장씩 나눠 처리하고 배치마다 저장하니 중간에 끊겨도 이어서 완료할 수 있어요.</p>
+        <p class="ai-hint" id="aiHint">Gemini API 키를 넣으면 AI가 사진을 시간순으로 살펴봐요. <b>✨ AI로 정리</b>는 중복·연속촬영 컷을 빼고 캡션·제목·장소·표지까지 쓰고, <b>💬 캡션 채우기</b>는 빼기·중복 분류는 그대로 두고 빈 캡션과 빈 제목·부제·날짜 제목·날짜 노트·소개글만 채워요. 40장씩 나눠 처리하고 40장마다 저장하니 중간에 끊겨도 이어서 완료할 수 있어요.</p>
         <div class="mg-ai-meta">
           <button class="ai-key-link" id="aiKeyOpen" type="button">🔑 Gemini 키 입력</button>
           <span class="ai-state" id="aiState" hidden></span>
@@ -229,6 +229,7 @@
       <div class="mg-body" id="mgBody"></div>
       <div class="mg-foot">
         <button class="mg-add" id="mgAdd" type="button"><span aria-hidden="true">＋</span> 사진 추가</button>
+        <button class="mg-pdf" id="mgPdf" type="button" title="PDF 저장 · 인쇄"><span aria-hidden="true">📄</span> PDF</button>
         <button class="mg-done" id="mgDone" type="button">매거진 보기</button>
       </div>
     </div>
@@ -271,6 +272,28 @@
       <div class="spinner" aria-hidden="true"></div>
       <p id="busyText">사진을 정리하고 있어요</p>
       <div class="busy-bar"><i id="busyBar"></i></div>
+    </div>
+  </div>
+
+  <!-- 풀스크린 슬라이드쇼 -->
+  <div class="slide-overlay" id="slideOverlay" hidden role="dialog" aria-modal="true" aria-label="슬라이드쇼">
+    <div class="slide-stage" id="slideStage">
+      <div class="slide-layer" id="slideLayerA"><img id="slideImgA" alt=""></div>
+      <div class="slide-layer" id="slideLayerB"><img id="slideImgB" alt=""></div>
+    </div>
+    <div class="slide-chrome slide-top">
+      <span class="slide-count" id="slideCount">1 / 1</span>
+      <button class="slide-btn slide-close" id="slideClose" type="button" aria-label="슬라이드쇼 닫기">✕</button>
+    </div>
+    <div class="slide-chrome slide-caption" id="slideCaption">
+      <span class="slide-day" id="slideDay"></span>
+      <span class="slide-place" id="slidePlace"></span>
+      <p class="slide-text" id="slideText"></p>
+    </div>
+    <div class="slide-chrome slide-controls">
+      <button class="slide-btn" id="slidePrev" type="button" aria-label="이전 사진">‹</button>
+      <button class="slide-btn slide-play" id="slidePlay" type="button" aria-label="일시정지">⏸ 일시정지</button>
+      <button class="slide-btn" id="slideNext" type="button" aria-label="다음 사진">›</button>
     </div>
   </div>
 

@@ -884,7 +884,35 @@
   }
 
   // 업로드 진행 상태 — 진행 표시·한 장씩 저장(메모리 누적 없음) 검증에 쓴다
-  const probe = { busy: false, total: 0, done: 0, saved: 0, failed: 0, pendingBlobs: 0, peakPending: 0, peakSaved: 0 };
+  const probe = { busy: false, total: 0, done: 0, saved: 0, failed: 0, skipped: 0, pendingBlobs: 0, peakPending: 0, peakSaved: 0 };
+
+  /* ---------- 중복 사진 지문 (v18) ----------
+     같은 사진을 다시 올리면 자동으로 건너뛴다. 파일명(소문자) + 원본 파일 크기가 같은 사진(가장 안전),
+     이름이 바뀐 복사본은 촬영 시각(takenAt) + 원본 파일 크기가 같을 때만, 예전(v17 이하) 기록처럼
+     파일 크기가 없으면 파일명 + 촬영 시각이 같을 때만 중복으로 본다 — 오탐을 최소화한 키만 쓴다. */
+  function photoFingerprintKeys(p) {
+    const keys = [];
+    if (!p) return keys;
+    const nm = String(p.fileName || p.name || '').trim().toLowerCase();
+    const sz = (typeof p.fileSize === 'number' && p.fileSize > 0) ? p.fileSize : null;
+    const ta = String(p.takenAt || '');
+    if (nm && sz != null) keys.push('n:' + nm + '|s:' + sz);
+    if (nm && ta) keys.push('n:' + nm + '|t:' + ta);
+    // 촬영 시각+크기 키는 EXIF 촬영 시각일 때만 — 파일 수정 시각(timeFromFile)은 복사한 파일끼리 같을 수 있어 쓰지 않는다
+    if (ta && sz != null && p.timeFromFile !== true) keys.push('t:' + ta + '|s:' + sz);
+    return keys;
+  }
+  function fileFingerprintKeys(f, meta) {
+    const keys = [];
+    const nm = String((f && f.name) || '').trim().toLowerCase();
+    const sz = (f && typeof f.size === 'number' && f.size > 0) ? f.size : null;
+    const ta = meta && meta.taken && meta.taken.toISOString ? meta.taken.toISOString() : '';
+    const exifTime = !!(meta && meta.takenFromFile !== true);
+    if (nm && sz != null) keys.push('n:' + nm + '|s:' + sz);
+    if (nm && ta) keys.push('n:' + nm + '|t:' + ta);
+    if (ta && sz != null && exifTime) keys.push('t:' + ta + '|s:' + sz);
+    return keys;
+  }
 
   async function handleFiles(fileList, mode, opts) {
     opts = opts || {};
@@ -918,7 +946,7 @@
     }
     if (files.length > UPLOAD_MAX) { failed += files.length - UPLOAD_MAX; files = files.slice(0, UPLOAD_MAX); }
     const n = files.length;
-    probe.busy = true; probe.total = n; probe.done = 0; probe.saved = 0; probe.failed = 0;
+    probe.busy = true; probe.total = n; probe.done = 0; probe.saved = 0; probe.failed = 0; probe.skipped = 0;
     probe.pendingBlobs = 0; probe.peakPending = 0; probe.peakSaved = 0;
 
     // 사진이 들어갈 여행 — mode==='new' 는 빈 여행을 먼저 만들어 ID 를 확보한다 (0장 성공 시 삭제)
@@ -939,25 +967,38 @@
     const addedIds = [];
     const light = new Map(); // 정렬용 경량 메타만: id → { takenAt }
     let firstLandscapeId = null;
+    // 이 여행에 이미 있는 사진들의 지문 — 수동 빼기·AI 제외된 사진도 '이미 추가된 사진'으로 보고 건너뛴다
+    const dupKeys = new Set();
+    V.tripPhotos(trip).forEach(function (p) { photoFingerprintKeys(p).forEach(function (k) { dupKeys.add(k); }); });
+    let skipped = 0;
     try {
       for (let i = 0; i < n; i += 1) {
         const f = files[i];
         V.setBusy('사진 담는 중 ' + (i + 1) + ' / ' + n + '장', 0.08 + ((i + 1) / n) * 0.86);
         try {
-          const out = await withTimeout((async function () {
-            const meta = await extractExif(f);
-            const img = await resizeImage(f, 1200, 0.82);
-            return { meta: meta, img: img };
-          })(), UPLOAD_FILE_TIMEOUT, 'timeout');
+          const meta = await withTimeout(extractExif(f), UPLOAD_FILE_TIMEOUT, 'timeout');
+          const fkeys = fileFingerprintKeys(f, meta);
+          if (fkeys.some(function (k) { return dupKeys.has(k); })) {
+            // 이미 이 여행에 있는 사진 — 리사이즈·저장 없이 건너뛴다 (blobs 쓰기 0)
+            skipped += 1;
+            probe.skipped = skipped;
+            files[i] = null;
+            probe.done = i + 1;
+            probe.failed = failed;
+            if (i % 2 === 1) await u.nextFrame();
+            continue;
+          }
+          const img = await withTimeout(resizeImage(f, 1200, 0.82), UPLOAD_FILE_TIMEOUT, 'timeout');
           probe.pendingBlobs += 1;
           if (probe.pendingBlobs > probe.peakPending) probe.peakPending = probe.pendingBlobs;
-          const meta = out.meta, img = out.img;
           const date = u.localDateStr(meta.taken);
           // 메타데이터(photos)에는 blob 을 넣지 않는다 — 원본 바이트는 blobs 저장소에 딱 한 번만 쓴다
           const photo = {
             id: u.uid('p'), tripId: trip.id, url: null,
             date: date, takenAt: meta.taken.toISOString(), lat: meta.lat, lng: meta.lng,
-            caption: '', place: '', w: img.w, h: img.h, name: (f && f.name) || '', removed: null
+            caption: '', place: '', w: img.w, h: img.h, name: (f && f.name) || '',
+            fileName: (f && f.name) || '', fileSize: (f && typeof f.size === 'number' && f.size > 0) ? f.size : null,
+            removed: null
           };
           if (meta.takenFromFile) photo.timeFromFile = true;
           const pid = photo.id;
@@ -966,9 +1007,10 @@
           day.photos.push(pid);
           light.set(pid, { takenAt: photo.takenAt });
           await V.db.putPhotoWithBlob(photo, img.blob); // blobs:{id,blob} 한 번 + photos:메타 한 번 (한 트랜잭션)
-          img.blob = null; out.img = null; out.meta = null;
+          img.blob = null;
           if (!firstLandscapeId && photo.w >= photo.h) firstLandscapeId = pid;
           addedIds.push(pid);
+          fkeys.forEach(function (k) { dupKeys.add(k); });   // 같은 선택 안의 같은 사진도 두 번 담지 않는다
           probe.saved = addedIds.length;
           if (probe.saved > probe.peakSaved) probe.peakSaved = probe.saved;
           probe.pendingBlobs -= 1;
@@ -988,7 +1030,10 @@
     if (!addedIds.length) {
       if (createdNew) { try { await V.db.del('trips', trip.id); } catch (e) {} }
       V.busy(false);
-      V.toast('사진을 읽지 못했어요. 다른 사진으로 다시 시도해 주세요.');
+      const failedAll = failed + (opts.extraFailed || 0);
+      if (skipped > 0 && !failedAll) V.toast('모두 이미 추가된 사진이에요 (' + skipped + '장 건너뜀)');
+      else if (skipped > 0) V.toast('이미 있는 ' + skipped + '장은 건너뛰었어요 · 나머지는 읽지 못했어요');
+      else V.toast('사진을 읽지 못했어요. 다른 사진으로 다시 시도해 주세요.');
       return;
     }
     trip.days.sort(function (a, b) { return a.date.localeCompare(b.date); });
@@ -1027,9 +1072,11 @@
       V.busy(false);
       if (addedIds.length > 0) V.openManageSheet();
       else V.renderBook();
-      if (mode === 'new') V.toast(addedIds.length + '장의 사진으로 새 여행을 만들었어요' + failedNote);
-      else V.toast(addedIds.length + '장을 여행에 더했어요' + failedNote);
+      if (mode === 'new') V.toast(addedIds.length + '장의 사진으로 새 여행을 만들었어요' + (skipped ? ' (' + skipped + '장 건너뜀)' : '') + failedNote);
+      else if (skipped > 0) V.toast('새 사진 ' + addedIds.length + '장 추가 (이미 있는 ' + skipped + '장 건너뜀)' + failedNote);
+      else V.toast(addedIds.length + '장 추가됐어요' + failedNote);
       probe.failed = failedTotal;
+      probe.skipped = skipped;
     } catch (e) {
       console.error('[upload] failed', e);
       V.busy(false);
