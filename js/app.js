@@ -64,7 +64,7 @@
   const psImg = $('#psImg'), psIndex = $('#psIndex'), psGps = $('#psGps');
   const psPlace = $('#psPlace'), psCaption = $('#psCaption'), psDate = $('#psDate');
   const psPin = $('#psPin'), psLatLng = $('#psLatLng'), psPinApply = $('#psPinApply');
-  const psPrev = $('#psPrev'), psNext = $('#psNext'), psHero = $('#psHero'), psCover = $('#psCover'), psDelete = $('#psDelete');
+  const psPrev = $('#psPrev'), psNext = $('#psNext'), psHero = $('#psHero'), psPlaceApply = $('#psPlaceApply');
   const libList = $('#libList');
   const dropOverlay = $('#dropOverlay'), busy = $('#busy'), busyText = $('#busyText'), busyBar = $('#busyBar'), toastEl = $('#toast');
   const fileInput = $('#fileInput'), jsonInput = $('#jsonInput');
@@ -102,15 +102,16 @@
     const copy = JSON.parse(JSON.stringify(state.trip));
     const ids = Array.from(dirtyPhotos);
     const dirty = [];
-    for (const id of ids) { const p = state.photos.get(id); if (p) dirty.push(p); }
-    // blob 보호 — state 에 blob 이 비어 있는 로컬 사진은 저장소에 있던 원본 blob 을 되살려 저장한다
-    // (blob 없는 레코드로 덮어쓰면 앱을 다시 열었을 때 사진이 깨진다)
-    for (const p of dirty) {
-      if (p.blob || p.url) continue;
-      try {
-        const old = await db.get('photos', p.id);
-        if (old && old.blob) p.blob = old.blob;
-      } catch (e) {}
+    for (const id of ids) {
+      const p = state.photos.get(id);
+      if (!p) continue;
+      // photos 저장소에는 JSON 메타데이터만 저장한다 — 원본 Blob 은 업로드 때 blobs 저장소에 한 번만 쓰고
+      // AI 편집·캡션·장소·빼기/살리기 같은 메타 수정에서는 절대 다시 쓰지 않는다 (iOS Safari Blob 백킹 깨짐 방지)
+      if (Object.prototype.hasOwnProperty.call(p, 'blob')) {
+        const c = Object.assign({}, p); delete c.blob; dirty.push(c);
+      } else {
+        dirty.push(p);
+      }
     }
     try {
       await db.put('trips', copy);
@@ -209,6 +210,8 @@
     const legacyChanged = normalizeLegacy(trip, photos);
     state.trip = trip;
     state.photos = new Map(photos.map(function (p) { return [p.id, p]; }));
+    // 로컬 사진의 화면 표시용 objectURL 을 immutable blobs 저장소에서 새로 읽어 만든다
+    if (V.photo && V.photo.hydrate) { try { await V.photo.hydrate(photos); } catch (e) { console.warn('[hydrate]', e); } }
     state.view = 0; state.side = 0;
     state.mgTab = 'keep';
     aiNoteText = ''; aiNoteError = false;
@@ -286,7 +289,7 @@
     const ctaAction = trip.isSample ? 'new-trip' : 'add-photos';
     return '<section class="view view-cover" data-view="' + vi + '" data-kind="cover">' +
       '<article class="page wide cover-page' + (cover ? '' : ' no-photo') + '" data-page="cover">' +
-        (cover ? '<div class="cover-bg"><img src="' + V.photo.src(cover) + '" alt="' + esc(trip.title) + ' 표지 사진"></div>' : '') +
+        (cover ? '<div class="cover-bg"><img src="' + V.photo.src(cover) + '" data-pid="' + esc(cover.id) + '" alt="' + esc(trip.title) + ' 표지 사진"></div>' : '') +
         '<div class="cover-shade"></div>' +
         '<div class="cover-content">' +
           '<div class="cover-top">' +
@@ -370,7 +373,7 @@
     const no = state.photoNo.get(p.id) || 1;
     return '<div class="ph-card' + (polaroid ? ' polaroid' : '') + '">' +
       '<figure class="photo" data-photo-id="' + p.id + '" data-action="photo" title="탭해서 크게 보고 편집">' +
-        '<img src="' + V.photo.src(p) + '" alt="' + esc(p.caption || p.place || '여행 사진') + '">' +
+        '<img src="' + V.photo.src(p) + '" data-pid="' + esc(p.id) + '" alt="' + esc(p.caption || p.place || '여행 사진') + '">' +
         '<span class="photo-no">' + pad2(no) + '</span>' +
       '</figure>' + capHTML(p, no) +
     '</div>';
@@ -392,7 +395,7 @@
       '</header>' +
       (hero ?
         '<figure class="opener-photo photo" data-photo-id="' + hero.id + '" data-action="photo" title="탭해서 크게 보고 편집">' +
-          '<img src="' + V.photo.src(hero) + '" alt="' + esc(hero.caption || hero.place || '여행 사진') + '">' +
+          '<img src="' + V.photo.src(hero) + '" data-pid="' + esc(hero.id) + '" alt="' + esc(hero.caption || hero.place || '여행 사진') + '">' +
           '<span class="photo-no">' + pad2(heroNo) + '</span>' +
         '</figure>' + capHTML(hero, heroNo)
         : '<div class="opener-empty">이 날의 사진을 더 올려보세요</div>') +
@@ -469,6 +472,7 @@
     if (state.view < 0) state.view = 0;
     book.dataset.trip = state.trip.id;
     book.innerHTML = state.views.map(function (v, i) { return viewHTML(v, i); }).join('');
+    if (V.photo && V.photo.checkDom) V.photo.checkDom(book);
     updateHeader();
     applyNavigation(null);
     schedulePrintBuild();
@@ -770,15 +774,58 @@
     return null;
   }
 
-  let psDeleteConfirm = false, psDeleteTimer = null;
-  function resetPsDelete() {
-    psDeleteConfirm = false; clearTimeout(psDeleteTimer);
-    psDelete.classList.remove('confirm');
-    psDelete.textContent = '사진 빼기';
+  /* 같은 장소 일괄 적용 — #photoSheet 을 연 순간의 장소 이름과 ∼250m GPS 격자(V.geo.cellKey)로 묶는다 */
+  let psPlaceOrigin = '', psPlaceKey = '';
+  function placeGroup(p) {
+    const out = [p];
+    if (!p) return out;
+    const origin = String(psPlaceOrigin || '').trim().toLowerCase();
+    const cell = psPlaceKey || '';
+    if (!origin && !cell) return out;
+    tripPhotos(state.trip).forEach(function (q) {
+      if (q === p) return;
+      let same = false;
+      if (origin && String(q.place || '').trim().toLowerCase() === origin) same = true;
+      if (!same && cell && q.lat != null && q.lng != null && isFinite(q.lat) && isFinite(q.lng) && V.geo) {
+        if (V.geo.cellKey(q.lat, q.lng) === cell) same = true;
+      }
+      if (same) out.push(q);
+    });
+    return out;
+  }
+  function updatePlaceApply() {
+    if (!psPlaceApply) return;
+    const p = state.photos.get(sheetPhotoId);
+    const n = p ? placeGroup(p).length : 0;
+    if (n <= 1) { psPlaceApply.hidden = true; psPlaceApply.textContent = '같은 곳 적용'; psPlaceApply.disabled = false; return; }
+    psPlaceApply.hidden = false;
+    psPlaceApply.disabled = false;
+    psPlaceApply.textContent = '같은 곳 ' + n + '장 적용';
+    psPlaceApply.title = '장소가 같거나 ∼250m 안에 찍은 사진 ' + n + '장의 장소를 한 번에 바꿔요';
+  }
+  async function applyPlaceToGroup() {
+    const p = state.photos.get(sheetPhotoId); if (!p) return;
+    const group = placeGroup(p);
+    if (group.length <= 1) return;
+    const value = String(psPlace.value || '').trim().slice(0, 80);
+    const ids = [];
+    group.forEach(function (q) {
+      ids.push(q.id);
+      if ((q.place || '') === value) return;
+      q.place = value;
+      markDirtyPhoto(q); // 메타데이터만 dirty — blobs 저장소는 건드리지 않는다
+    });
+    psPlace.value = value;
+    V.applyPlaceToDom(ids);
+    await saveNow();
+    schedulePrintBuild();
+    updatePlaceApply();
+    toast(value ? ('같은 장소 ' + group.length + '장을 ‘' + value + '’(으)로 바꿨어요') : ('같은 장소 ' + group.length + '장의 장소를 비웠어요'));
   }
   function populatePhotoSheet() {
     const p = state.photos.get(sheetPhotoId);
     if (!p) return;
+    psImg.dataset.pid = p.id;
     psImg.src = V.photo.src(p);
     const loc = findPhotoLocation(p.id);
     psIndex.textContent = loc ? ('PHOTO ' + pad2(state.photoNo.get(p.id) || 1) + ' · DAY ' + pad2(loc.dayIndex + 1)) : 'COVER PHOTO';
@@ -796,10 +843,10 @@
     psNext.disabled = !loc || !day || loc.index === day.photos.length - 1;
     psHero.disabled = !loc || loc.index === 0;
     psHero.textContent = (loc && loc.index === 0) ? '✓ 이 날의 대표 사진' : '이 날의 대표 사진';
-    const isCover = state.trip.coverPhotoId === p.id;
-    psCover.disabled = isCover;
-    psCover.textContent = isCover ? '✓ 표지 사진' : '표지 사진으로';
-    resetPsDelete();
+    // 같은 장소 일괄 적용의 기준 — 시트를 연 순간의 장소 이름과 GPS ∼250m 격자
+    psPlaceOrigin = String(p.place || '').trim();
+    psPlaceKey = (hasGps && isFinite(Number(p.lat)) && isFinite(Number(p.lng)) && V.geo) ? V.geo.cellKey(p.lat, p.lng) : '';
+    updatePlaceApply();
   }
   /** "40.1421, 94.6620" 같은 좌표 문자열을 위도·경도로 — 구글 지도에서 길게 눌러 복사한 값 */
   function parseLatLng(text) {
@@ -835,7 +882,6 @@
     if (photoSheet.hidden) return;
     photoSheet.hidden = true;
     sheetPhotoId = null;
-    resetPsDelete();
     saveNow();
     if (!skipRender) renderBook();
   }
@@ -866,13 +912,6 @@
     refreshSheetView();
     toast('이 날의 대표 사진으로 정했어요');
   }
-  function makeCover(photo) {
-    state.trip.coverPhotoId = photo.id;
-    saveNow();
-    state.view = 0; state.side = 0;
-    refreshSheetView();
-    toast('표지 사진으로 정했어요');
-  }
   function changePhotoDate(photo, newDate) {
     if (!newDate || newDate === photo.date) return;
     const loc = findPhotoLocation(photo.id);
@@ -900,28 +939,6 @@
     goToPhoto(photo.id);
     populatePhotoSheet();
     toast('날짜를 ' + u.dateShort(newDate) + '(으)로 옮겼어요');
-  }
-  async function deletePhoto(photo) {
-    const id = photo.id;
-    const loc = findPhotoLocation(id);
-    if (loc) {
-      const day = state.trip.days[loc.dayIndex];
-      day.photos.splice(loc.index, 1);
-      if (!day.photos.length) {
-        const ix = state.trip.days.indexOf(day);
-        if (ix >= 0) state.trip.days.splice(ix, 1);
-      }
-    }
-    state.photos.delete(id);
-    V.photo.revoke(id);
-    dirtyPhotos.delete(id);
-    try { await db.del('photos', id); } catch (e) {}
-    ensureCoverKept();
-    if (state.trip.periodAuto) state.trip.period = computePeriod(state.trip.days);
-    photoSheet.hidden = true; sheetPhotoId = null; resetPsDelete();
-    await saveNow();
-    renderBook();
-    toast('사진을 뺐어요');
   }
   function ensureCoverKept() {
     const trip = state.trip;
@@ -957,10 +974,10 @@
         let src = '';
         if (p.gp) src = V.photo.thumb(p);
         else if (p.url) src = p.url;
-        else if (p.blob) { src = URL.createObjectURL(p.blob); libUrls.push(src); }
+        else src = await V.photo.ensureUrl(p.id); // blobs 저장소의 원본으로 objectURL (공유 캐시 — 닫을 때 revoke하지 않는다)
         if (src) {
           const img = document.createElement('img');
-          img.className = 'lib-thumb'; img.alt = ''; img.src = src;
+          img.className = 'lib-thumb'; img.alt = ''; img.dataset.pid = p.id; img.src = src;
           slot.replaceWith(img);
         }
       }
@@ -973,12 +990,15 @@
   }
   function closeLibrary() {
     librarySheet.hidden = true;
-    libUrls.forEach(function (url) { try { URL.revokeObjectURL(url); } catch (e) {} });
     libUrls = [];
   }
   async function deleteTrip(id) {
     const photos = await db.byTrip(id);
-    for (const p of photos) { try { await db.del('photos', p.id); } catch (e) {} }
+    for (const p of photos) {
+      try { await db.del('photos', p.id); } catch (e) {}
+      try { await db.del('blobs', p.id); } catch (e) {}
+      V.photo.revoke(p.id);
+    }
     await db.del('trips', id);
     await refreshTrips();
     if (state.trip && state.trip.id === id) {
@@ -1012,7 +1032,10 @@
         caption: p.caption || '', place: p.place || '', w: p.w, h: p.h, name: p.name || '',
         removed: p.removed || null, manual: p.manual || null, timeFromFile: p.timeFromFile || false
       };
-      if (p.blob) { try { o.dataUrl = await blobToDataURL(p.blob); } catch (e) {} }
+      if (!p.url && !p.gp) {
+        const blob = await V.photo.blobOf(id);
+        if (blob) { try { o.dataUrl = await blobToDataURL(blob); } catch (e) {} }
+      }
       outPhotos.push(o);
     }
     const payload = { app: 'voyage-travel-magazine', version: 2, exportedAt: new Date().toISOString(), trip: JSON.parse(JSON.stringify(trip)), photos: outPhotos };
@@ -1035,12 +1058,14 @@
       newTrip.id = newId; newTrip.isSample = false; newTrip.createdAt = Date.now(); newTrip.updatedAt = Date.now();
       const idMap = new Map();
       const newPhotos = [];
+      const newBlobs = [];
       for (const p of (data.photos || [])) {
         const nid = uid('p'); idMap.set(p.id, nid);
         let blob = null;
         if (p.dataUrl) { const res = await fetch(p.dataUrl); blob = await res.blob(); }
+        if (blob && blob.size > 0) newBlobs.push({ id: nid, blob: blob });
         newPhotos.push({
-          id: nid, tripId: newId, blob: blob, url: blob ? null : (p.url || null), date: p.date, takenAt: p.takenAt,
+          id: nid, tripId: newId, url: blob ? null : (p.url || null), date: p.date, takenAt: p.takenAt,
           lat: p.lat, lng: p.lng, caption: p.caption || '', place: p.place || '', w: p.w, h: p.h, name: p.name || '',
           removed: p.removed || null, manual: p.manual || null, timeFromFile: p.timeFromFile || false
         });
@@ -1053,7 +1078,8 @@
       if (newTrip.aiJob) delete newTrip.aiJob;
       if (!newTrip.days.some(function (d) { return d.photos.length; }) && !newTrip.coverPhotoId) throw new Error('no photos');
       await db.put('trips', newTrip);
-      for (const p of newPhotos) await db.put('photos', p);
+      if (newBlobs.length) await db.putMany('blobs', newBlobs);
+      await db.putMany('photos', newPhotos);
       closeLibrary();
       await loadTrip(newId);
       toast('여행을 불러왔어요');
@@ -1146,7 +1172,7 @@
     }
     const num = state.photoNo.get(p.id);
     return '<div class="mg-card' + (isCover ? ' is-cover' : '') + '" data-mg-card="' + esc(p.id) + '">' +
-      '<div class="mg-thumb"><img src="' + V.photo.thumb(p) + '" alt="" loading="lazy">' +
+      '<div class="mg-thumb"><img src="' + V.photo.thumb(p) + '" data-pid="' + esc(p.id) + '" alt="" loading="lazy">' +
         (num ? '<span class="mg-no">' + pad2(num) + '</span>' : '') + badges.join('') + '</div>' +
       '<div class="mg-meta"><span class="mg-when">' + esc(fmtWhen(p)) + '</span></div>' +
       '<div class="mg-actions">' + actions.join('') + '</div></div>';
@@ -1205,6 +1231,7 @@
     } else {
       mgEls.body.innerHTML = '<div class="mg-empty">아직 사진이 없어요 — 사진을 올리면 AI로 저널을 정리할 수 있어요.</div>';
     }
+    if (V.photo && V.photo.checkDom) V.photo.checkDom(mgEls.body);
   }
   async function mgSetOut(pid) {
     const p = state.photos.get(pid); if (!p) return;
@@ -1288,7 +1315,7 @@
     return '<div class="print-cap"><span class="no">' + pad2(no) + '</span><span><span class="place">' + esc(p.place || '') + '</span><span class="text">' + esc(p.caption || '') + '</span></span></div>';
   }
   function printPhotoCell(p, no) {
-    return '<div class="print-cell"><div class="ph"><img src="' + V.photo.src(p) + '" alt=""></div>' + printCap(p, no) + '</div>';
+    return '<div class="print-cell"><div class="ph"><img src="' + V.photo.src(p) + '" data-pid="' + esc(p.id) + '" alt=""></div>' + printCap(p, no) + '</div>';
   }
   function printSig() {
     if (!state.trip) return '';
@@ -1311,7 +1338,7 @@
     const parts = [];
     const cover = trip.coverPhotoId ? state.photos.get(trip.coverPhotoId) : null;
     parts.push('<section class="print-page print-cover' + (cover ? '' : ' no-photo') + '">' +
-      (cover ? '<div class="pc-bg"><img src="' + V.photo.src(cover) + '" alt=""></div><div class="pc-shade"></div>' : '') +
+      (cover ? '<div class="pc-bg"><img src="' + V.photo.src(cover) + '" data-pid="' + esc(cover.id) + '" alt=""></div><div class="pc-shade"></div>' : '') +
       '<div class="pc-content">' +
         '<div class="pc-kicker">' + esc(trip.kicker || seasonKicker(trip.days)) + '</div>' +
         '<h1 class="pc-title">' + esc(trip.title || '') + '</h1>' +
@@ -1340,22 +1367,23 @@
     }).join('');
 
     parts.push('<section class="print-page print-contents">' +
+      '<div class="ps-gutter" aria-hidden="true"></div>' +
       '<div class="ps-spread">' +
-        '<article class="ps-half ps-left print-ov">' +
+        '<div class="ps-half ps-left"><div class="ps-inner print-ov">' +
           '<p class="print-eyebrow">CONTENTS</p><h2 class="print-h2">목차</h2>' +
           (trip.intro ? '<p class="print-intro">' + esc(trip.intro) + '</p>' : '') +
           '<div class="print-toc">' + tocRows + '</div>' +
           '<div class="print-stats"><div><b>' + st.days + '</b><span>DAYS</span></div><div><b>' + st.photos + '</b><span>PHOTOS</span></div><div><b>' + st.places + '</b><span>PLACES</span></div></div>' +
           '<footer class="print-foot"><span>' + title + '</span><span>CONTENTS</span></footer>' +
-        '</article>' +
-        '<article class="ps-half ps-right print-mapbox">' +
+        '</div></div>' +
+        '<div class="ps-half ps-right print-mapbox"><div class="ps-inner">' +
           '<p class="print-eyebrow">ROUTE MAP</p>' +
           (route
             ? '<h3 class="print-route-h">여행 동선</h3><ol class="print-route">' + route + '</ol>'
             : '<div class="print-map-empty"><b>ROUTE MAP</b>GPS 정보가 있는 사진이 있으면<br>여기에 여행 동선이 그려져요.</div>') +
           '<p class="ps-mapcap">촬영 위치를 따라 자동으로 그린 동선</p>' +
           '<footer class="print-foot"><span>ROUTE MAP</span><span>' + pad2(2) + '</span></footer>' +
-        '</article>' +
+        '</div></div>' +
       '</div>' +
     '</section>');
 
@@ -1366,19 +1394,20 @@
       const shortDate = u.dateShort(day.date);
       const keptN = keptPids(day).length;
       parts.push('<section class="print-page print-spread print-day" data-day="' + di + '">' +
+        '<div class="ps-gutter" aria-hidden="true"></div>' +
         '<div class="ps-spread">' +
-          '<article class="ps-half ps-left print-opener">' +
+          '<div class="ps-half ps-left"><div class="ps-inner print-opener">' +
             '<div class="print-day-head"><span class="print-pill">' + dayLabel + '</span><span class="print-day-date">' + u.dateEditorial(day.date) + '</span></div>' +
             '<h2 class="print-day-title">' + esc(day.title || '') + '</h2>' +
-            (hero ? '<div class="print-hero"><div class="ph"><img src="' + V.photo.src(hero) + '" alt=""></div>' + printCap(hero, state.photoNo.get(hero.id) || 1) + '</div>' : '<div class="print-empty">이 날의 사진을 더 올려보세요</div>') +
+            (hero ? '<div class="print-hero"><div class="ph"><img src="' + V.photo.src(hero) + '" data-pid="' + esc(hero.id) + '" alt=""></div>' + printCap(hero, state.photoNo.get(hero.id) || 1) + '</div>' : '<div class="print-empty">이 날의 사진을 더 올려보세요</div>') +
             '<footer class="print-foot"><span>' + title + '</span><span>' + dayLabel + ' — ' + shortDate + '</span></footer>' +
-          '</article>' +
-          '<article class="ps-half ps-right print-gallery">' +
+          '</div></div>' +
+          '<div class="ps-half ps-right"><div class="ps-inner print-gallery">' +
             '<div class="print-galhead"><span class="print-gal-kicker">EDITOR’S NOTE</span><span class="print-day-date">' + shortDate + '</span></div>' +
             (day.note ? '<p class="print-note">' + esc(day.note) + '</p>' : '') +
             (rest.length ? '<div class="print-grid c2">' + rest.slice(0, 4).map(function (p) { return printPhotoCell(p, state.photoNo.get(p.id) || 1); }).join('') + '</div>' : '<div class="print-empty-grid"><span>사진을 더 올리면 이 페이지에 나란히 놓여요</span></div>') +
             '<footer class="print-foot"><span>' + dayLabel + ' — ' + shortDate + '</span><span>' + keptN + ' PHOTO' + (keptN === 1 ? '' : 'S') + ' · ' + pad2(dayPages[di].start) + '</span></footer>' +
-          '</article>' +
+          '</div></div>' +
         '</div>' +
       '</section>');
       const more = rest.slice(4);
@@ -1424,13 +1453,15 @@
       if (printRoot.firstChild && printRoot.dataset.sig === printSig()) return;
       buildPrint();
       decodePrintImages();
-    }, 500);
+    }, 400);
   }
   /**
-   * PDF 저장 · 인쇄
-   * iOS Safari 는 탭(user gesture) 안에서 바로 부른 window.print() 만 열어 준다.
-   * await 뒤에 부르면(예전 코드: await waitPrintImages()) 인쇄창이 아예 안 뜬다.
-   * 그래서 인쇄용 DOM 은 미리 만들어 두고, 여기서는 동기로 window.print() 만 부른다.
+   * PDF 저장 · 인쇄 (v13)
+   * - iOS Safari 는 탭(user gesture) 안에서 바로 부른 window.print() 만 열어 준다 (await 뒤 호출 금지).
+   * - 인쇄용 DOM(#printRoot)은 화면이 바뀔 때 미리 만들어 두고, 탭에서는 서명이 다를 때만 동기로 다시 만든 뒤
+   *   같은 태스크에서 window.print() 를 부른다.
+   * - beforeprint 에서는 DOM 을 만지지 않는다 — Safari 는 인쇄 대화상자의 설정을 바꿀 때마다 beforeprint 를
+   *   다시 쏘므로, 그 안에서 DOM 을 다시 그리면 빈 페이지가 나온다.
    */
   function printBook() {
     if (!state.trip) return;
@@ -1551,18 +1582,8 @@
     psPrev.addEventListener('click', function () { const p = state.photos.get(sheetPhotoId); if (p) movePhotoOrder(p, -1); });
     psNext.addEventListener('click', function () { const p = state.photos.get(sheetPhotoId); if (p) movePhotoOrder(p, 1); });
     psHero.addEventListener('click', function () { const p = state.photos.get(sheetPhotoId); if (p) makeHero(p); });
-    psCover.addEventListener('click', function () { const p = state.photos.get(sheetPhotoId); if (p) makeCover(p); });
-    psDelete.addEventListener('click', function () {
-      const p = state.photos.get(sheetPhotoId); if (!p) return;
-      if (!psDeleteConfirm) {
-        psDeleteConfirm = true; psDelete.classList.add('confirm'); psDelete.textContent = '한 번 더 누르면 빠져요';
-        clearTimeout(psDeleteTimer);
-        psDeleteTimer = setTimeout(resetPsDelete, 2600);
-        return;
-      }
-      resetPsDelete();
-      deletePhoto(p);
-    });
+    psPlace.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); psPlace.blur(); } });
+    if (psPlaceApply) psPlaceApply.addEventListener('click', applyPlaceToGroup);
 
     // manage sheet (사진 관리)
     manageSheet.addEventListener('click', function (e) {
@@ -1666,10 +1687,6 @@
     if (mqDesktop.addEventListener) mqDesktop.addEventListener('change', onModeChange);
     else if (mqDesktop.addListener) mqDesktop.addListener(onModeChange);
     window.addEventListener('resize', function () { if (state.map) { try { state.map.invalidateSize(); } catch (e) {} } });
-    window.addEventListener('beforeprint', function () {
-      // printBook()이 이미 이미지까지 준비해 둔 #printRoot 는 그대로 둔다 (다시 그리면 새 img 가 로드되기 전에 인쇄돼 표지가 검게 나온다)
-      if (!printRoot.firstChild || printRoot.dataset.sig !== printSig()) buildPrint();
-    });
   }
 
   function registerSW() {
@@ -1681,27 +1698,43 @@
     else window.addEventListener('load', boot);
   }
 
-  // 이미지가 깨지면 한 번만 다시 붙인다 (무한 반복 없음)
-  //  - 구글 포토 직통(lh3) 주소가 막히면(429 등) Worker /thumb 같은 폭으로
-  //  - 로컬 사진의 blob URL 이 만료·해제됐으면 p.blob 으로 objectURL 을 새로
+  // 이미지가 깨지면 새 주소로 다시 붙인다 (요소당 최대 2번 재시도 — 무한 반복 없음)
+  //  - 구글 포토 직통(lh3) 주소가 막히면(429 등) Worker /thumb 같은 폭으로 한 번
+  //  - 로컬 사진의 objectURL 이 iOS Safari 메모리 압박 등으로 무효화되면
+  //    immutable blobs 저장소에서 원본을 새로 읽어 새 objectURL 을 만들어 모든 <img data-pid> 를 갈아끼운다
+  //  - 그래도 안 되면 빈 상자 대신 조용한 라벨 — 사유는 window.__voyageDiag 에 기록
   document.addEventListener('error', function (e) {
     const img = e.target;
     if (!img || img.tagName !== 'IMG') return;
     const s = img.getAttribute('src') || '';
-    if (!s || /^data:/.test(s)) return;
-    let photo = null;
-    state.photos.forEach(function (p) { if (!photo && V.photo.isSrcFor(p, s)) photo = p; });
+    const pid = (img.dataset && img.dataset.pid) || '';
+    let photo = pid ? state.photos.get(pid) : null;
+    if (!photo && s && !/^data:/.test(s)) {
+      state.photos.forEach(function (p) { if (!photo && V.photo.isSrcFor(p, s)) photo = p; });
+    }
     if (!photo) return;
     if (photo.gp && !img.dataset.gpFallback) {
       const m = /=w(\d+)/.exec(s);
       const want = m ? Math.max(120, Math.min(800, Number(m[1]))) : 800;
       const fallback = V.gp.thumbUrl(photo, want);
-      if (fallback && fallback !== s) { img.dataset.gpFallback = '1'; img.src = fallback; return; }
+      if (fallback && fallback !== s) {
+        img.dataset.gpFallback = '1';
+        img.src = fallback;
+        V.photo.diag('gp-fallback', photo.id, s.slice(0, 80));
+        return;
+      }
     }
-    if (photo.blob && !img.dataset.blobRetry) {
-      const fresh = V.photo.refreshUrl(photo);
-      if (fresh && fresh !== s) { img.dataset.blobRetry = '1'; img.src = fresh; }
+    if (V.photo.isLocal(photo)) {
+      const tries = Number(img.dataset.blobRetry || 0);
+      if (tries >= 2) { V.photo.showFallback(img, 'local-retry-exhausted'); return; }
+      img.dataset.blobRetry = String(tries + 1);
+      V.photo.diag('img-error-recover', photo.id, 'try ' + (tries + 1) + ' ' + s.slice(0, 40));
+      V.photo.recover(photo.id).then(function (url) {
+        if (!url) V.photo.showFallback(img, 'blob-missing');
+      });
+      return;
     }
+    if (photo.gp) V.photo.showFallback(img, 'gp-unavailable');
   }, true);
 
   /** GPS 위치 이름이 채워졌을 때 장소 칸·목차 장소줄을 다시 그린다 (편집 중인 칸은 건드리지 않는다) */
@@ -1775,7 +1808,9 @@
       openLibrary: openLibrary, closeLibrary: closeLibrary, renderLibrary: renderLibrary,
       printBook: printBook, buildPrint: buildPrint, applyNavigation: applyNavigation,
       isKeptPhoto: isKeptPhoto, keptPids: keptPids, tripPhotos: tripPhotos,
-      mgSetOut: mgSetOut, mgSetKeep: mgSetKeep, mgSetCover: mgSetCover, parseLatLng: parseLatLng
+      mgSetOut: mgSetOut, mgSetKeep: mgSetKeep, mgSetCover: mgSetCover, parseLatLng: parseLatLng,
+      placeGroup: placeGroup, applyPlaceToGroup: applyPlaceToGroup, openPhotoSheet: openPhotoSheet, closePhotoSheet: closePhotoSheet,
+      printSig: printSig
     };
   }
 

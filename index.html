@@ -72,15 +72,19 @@
             </span>
           </label>
         </div>
-        <label class="field"><span>장소</span><input id="psPlace" type="text" placeholder="예: The Bund · 外滩" autocomplete="off"></label>
+        <div class="field">
+          <span>장소</span>
+          <div class="ps-place-row">
+            <input id="psPlace" type="text" placeholder="예: The Bund · 外滩" autocomplete="off" aria-label="장소">
+            <button id="psPlaceApply" class="chip-btn ps-place-apply" type="button" hidden>같은 곳 적용</button>
+          </div>
+        </div>
         <label class="field"><span>캡션</span><textarea id="psCaption" rows="2" placeholder="이 순간을 한 줄로 남겨보세요"></textarea></label>
         <label class="field"><span>날짜</span><input id="psDate" type="date"></label>
         <div class="ps-actions">
           <button id="psPrev" class="chip-btn" type="button">← 앞으로</button>
           <button id="psNext" class="chip-btn" type="button">뒤로 →</button>
           <button id="psHero" class="chip-btn" type="button">이 날의 대표 사진</button>
-          <button id="psCover" class="chip-btn" type="button">표지 사진으로</button>
-          <button id="psDelete" class="chip-btn danger" type="button">사진 빼기</button>
         </div>
       </div>
     </div>

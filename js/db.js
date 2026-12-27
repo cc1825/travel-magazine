@@ -1,28 +1,64 @@
 /* ==========================================================================
    Voyage · 저장소(IndexedDB) + 공통 유틸
-   - 여행(trips) · 사진(photos) 두 저장소. 사진 바이너리는 blob 으로만, 구글 포토는 메타·URL 만.
+   - trips   : 여행 메타·날짜·사진 ID 목록 (JSON)
+   - photos  : 사진 메타데이터만 (JSON — id·tripId·date·caption·place·removed·url…)
+   - blobs   : 로컬 사진 원본 바이트 { id, blob } — 한 번 쓰고 절대 다시 쓰지 않는다(immutable)
+   v13 부터 사진 원본(Blob)을 메타데이터와 다른 저장소에 분리한다.
+   iOS Safari(WebKit) 에서는 기존 레코드의 Blob 을 나중에 다시 put 으로 덮어쓰면
+   백킹 스토어가 깨지거나 objectURL 이 무효화되는 일이 있어, AI 편집·캡션·장소 변경 같은
+   메타 수정이 원본 바이트를 건드리지 않게 한다.
    ========================================================================== */
 (function (V) {
   'use strict';
 
   /* ---------- IndexedDB ---------- */
   const DB_NAME = 'voyage-travel-magazine';
-  const DB_VER = 1;
+  const DB_VER = 2;
   let db = null;
+
+  /** v1 → v2 마이그레이션: photos 레코드 안에 있던 .blob 을 blobs 저장소로 옮기고 메타에서 지운다 (한 트랜잭션 · 유실 없음) */
+  function migrateLegacyBlobs(photosStore, blobsStore) {
+    const cur = photosStore.openCursor();
+    cur.onsuccess = function () {
+      const c = cur.result;
+      if (!c) return;
+      const rec = c.value;
+      if (rec && Object.prototype.hasOwnProperty.call(rec, 'blob')) {
+        const b = rec.blob;
+        let ok = false;
+        if (b && typeof b === 'object' && typeof b.size === 'number' && b.size > 0) {
+          try { blobsStore.put({ id: rec.id, blob: b }); ok = true; } catch (e) { ok = false; }
+        }
+        // 원본을 blobs 저장소에 안전하게 넣은 뒤에만 메타에서 blob 을 지운다 (실패하면 blob 을 남겨 둔다)
+        if (ok || !b) { delete rec.blob; c.update(rec); }
+      }
+      c.continue();
+    };
+    cur.onerror = function () {};
+  }
 
   function open() {
     return new Promise(function (resolve, reject) {
       const req = indexedDB.open(DB_NAME, DB_VER);
-      req.onupgradeneeded = function () {
+      req.onupgradeneeded = function (ev) {
         const d = req.result;
+        const t = req.transaction;
         if (!d.objectStoreNames.contains('trips')) d.createObjectStore('trips', { keyPath: 'id' });
+        let photos;
         if (!d.objectStoreNames.contains('photos')) {
-          const s = d.createObjectStore('photos', { keyPath: 'id' });
-          s.createIndex('tripId', 'tripId', { unique: false });
+          photos = d.createObjectStore('photos', { keyPath: 'id' });
+          photos.createIndex('tripId', 'tripId', { unique: false });
+        } else {
+          photos = t.objectStore('photos');
         }
+        let blobs;
+        if (!d.objectStoreNames.contains('blobs')) blobs = d.createObjectStore('blobs', { keyPath: 'id' });
+        else blobs = t.objectStore('blobs');
+        if ((ev && ev.oldVersion ? ev.oldVersion : 0) < 2) migrateLegacyBlobs(photos, blobs);
       };
       req.onsuccess = function () { db = req.result; resolve(db); };
       req.onerror = function () { reject(req.error); };
+      req.onblocked = function () { reject(new Error('db blocked')); };
     });
   }
 
@@ -43,6 +79,23 @@
   const dbApi = {
     open: open,
     get: function (store, key) { return tx(store, 'readonly', function (os) { return os.get(key); }); },
+    /** 한 트랜잭션으로 여러 키를 읽는다 — getMany('blobs', ids) 처럼 */
+    getMany: function (store, keys) {
+      return new Promise(function (resolve, reject) {
+        if (!db) { reject(new Error('no db')); return; }
+        if (!keys || !keys.length) { resolve([]); return; }
+        const t = db.transaction(store, 'readonly');
+        const os = t.objectStore(store);
+        const out = new Array(keys.length);
+        keys.forEach(function (k, i) {
+          const r = os.get(k);
+          r.onsuccess = function () { out[i] = r.result || null; };
+        });
+        t.oncomplete = function () { resolve(out); };
+        t.onerror = function () { reject(t.error); };
+        t.onabort = function () { reject(t.error || new Error('aborted')); };
+      });
+    },
     put: function (store, val) { return tx(store, 'readwrite', function (os) { return os.put(val); }); },
     del: function (store, key) { return tx(store, 'readwrite', function (os) { return os.delete(key); }); },
     all: function (store) { return tx(store, 'readonly', function (os) { return os.getAll(); }); },
@@ -56,6 +109,23 @@
         const t = db.transaction(store, 'readwrite');
         const os = t.objectStore(store);
         items.forEach(function (it) { os.put(it); });
+        t.oncomplete = function () { resolve(); };
+        t.onerror = function () { reject(t.error); };
+        t.onabort = function () { reject(t.error || new Error('aborted')); };
+      });
+    },
+    /**
+     * 로컬 사진 1장 저장 — 원본은 blobs 에 한 번만, 메타는 blob 없이 photos 에 (같은 트랜잭션).
+     * meta 에 blob 속성이 있으면 지우고 저장한다.
+     */
+    putPhotoWithBlob: function (meta, blob) {
+      return new Promise(function (resolve, reject) {
+        if (!db) { reject(new Error('no db')); return; }
+        const t = db.transaction(['blobs', 'photos'], 'readwrite');
+        const m = Object.assign({}, meta);
+        delete m.blob;
+        if (blob && blob.size > 0) t.objectStore('blobs').put({ id: m.id, blob: blob });
+        t.objectStore('photos').put(m);
         t.oncomplete = function () { resolve(); };
         t.onerror = function () { reject(t.error); };
         t.onabort = function () { reject(t.error || new Error('aborted')); };

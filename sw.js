@@ -1,5 +1,5 @@
-/* Voyage · 여행 매거진 — offline app-shell cache (v12: AI 중복 안전장치 · blob 보호 · 이미지 폴백, 살리기 무한루프 수정, GPS 위치명, PDF 동기 인쇄, 사진 관리 칩 · 업로드 모드 분리, 홈 시트 리디자인) */
-const CACHE = 'voyage-shell-v12';
+/* Voyage · 여행 매거진 — offline app-shell cache (v13: 원본 Blob 을 immutable blobs 저장소로 분리 · objectURL 자동 복구 · PDF/인쇄 회귀 수정(iOS Safari 호환 표 펼침면·vw 비례 스케일·beforeprint 제거) · 사진 편집 시트 정리(같은 곳 N장 일괄 적용)) */
+const CACHE = 'voyage-shell-v13';
 const SHELL = [
   './',
   './index.html',

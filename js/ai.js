@@ -665,6 +665,13 @@
       err = e;
     }
     busy = false;
+    if (!err) {
+      // AI 중 iOS Safari 메모리 압박으로 objectURL 이 무효화됐을 수 있으니,
+      // 끝나면 immutable blobs 저장소에서 원본을 새로 읽어 새 objectURL 로 갈아끼운다 (blobs 쓰기 0)
+      if (V.photo && V.photo.hydrate) {
+        try { await V.photo.hydrate(V.tripPhotos(trip)); } catch (e) {}
+      }
+    }
     if (!err && V.renderBook) V.renderBook();
     if (V.aiUI && V.aiUI.render) V.aiUI.render();
     const job = trip.aiJob;

@@ -8,17 +8,86 @@
   'use strict';
   const u = V.u;
 
-  /* ---------- 사진 미디어 도우미 ---------- */
-  const blobUrls = new Map();
+  /* ---------- 사진 미디어 도우미 (v13: 원본 Blob 은 immutable blobs 저장소) ----------
+     - 로컬 사진 메타데이터에는 blob 이 없다. 원본은 blobs 저장소 { id, blob } 에 한 번만 쓰고 다시 쓰지 않는다.
+     - 화면 표시용 objectURL 은 blobUrls Map 이 들고 있고,
+       iOS Safari 가 메모리 압박 등으로 objectURL 을 무효화하면 img error → recover(id) 가
+       blobs 저장소에서 방금 읽은 Blob 으로 새 objectURL 을 만들어 모든 <img data-pid> 를 갈아끼운다.
+     - 실패 사유는 window.__voyageDiag 에 남긴다. */
+  const blobUrls = new Map();       // photoId → objectURL (화면 표시용)
+  const blobJobs = new Map();       // photoId → 진행 중인 recover() Promise
+  const missingIds = new Set();     // blobs 저장소에서도 원본을 못 찾은 사진
+  const failedAt = new Map();       // photoId → 마지막 실패 시각 (연속 재시도 방지)
+  const PLACEHOLDER = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="10"></svg>');
+
+  function diag(type, id, detail) {
+    try {
+      const arr = Array.isArray(window.__voyageDiag) ? window.__voyageDiag : (window.__voyageDiag = []);
+      arr.push({ t: Date.now(), type: String(type || ''), id: String(id || ''), detail: detail == null ? '' : String(detail).slice(0, 200) });
+      if (arr.length > 300) arr.shift();
+    } catch (e) {}
+  }
+  /** 로컬 사진인가 — 구글 포토·샘플은 url 이 있고, 폰에서 올린 사진은 url 이 없다 */
+  function isLocal(p) { return !!p && !p.url && !p.gp; }
+  function setBlobUrl(id, url) {
+    const old = blobUrls.get(id) || '';
+    blobUrls.set(id, url);
+    missingIds.delete(id);
+    if (old && old !== url) { try { URL.revokeObjectURL(old); } catch (e) {} }
+    return old;
+  }
+  /** 현재 <img> 들 중 이 사진을 보여 주는 것을 새 주소로 갈아끼운다 (fallback 라벨도 거둔다) */
+  function swapDom(id, oldUrl, newUrl) {
+    let imgs;
+    try { imgs = document.querySelectorAll('img'); } catch (e) { return; }
+    Array.prototype.forEach.call(imgs, function (img) {
+      const pid = img.dataset ? img.dataset.pid : '';
+      const s = img.getAttribute('src') || '';
+      const mine = (pid && pid === id) || (oldUrl && s === oldUrl) || (s === PLACEHOLDER && pid === id);
+      if (!mine) return;
+      if (img.dataset.fallbackShown === '1') {
+        img.dataset.fallbackShown = '';
+        img.style.display = '';
+        const nx = img.nextElementSibling;
+        if (nx && nx.classList && nx.classList.contains('img-lost')) nx.remove();
+      }
+      img.src = newUrl;
+    });
+  }
+  /** 사진을 그리지 못했을 때 빈 상자 대신 조용한 안내 라벨 */
+  function showFallback(img, reason) {
+    if (!img) return;
+    const pid = (img.dataset && img.dataset.pid) || '';
+    diag('img-fallback', pid, reason || '');
+    if (img.dataset.fallbackShown === '1') return;
+    img.dataset.fallbackShown = '1';
+    try { img.style.display = 'none'; } catch (e) {}
+    try {
+      const label = document.createElement('span');
+      label.className = 'img-lost';
+      label.textContent = '사진을 불러오지 못했어요';
+      if (img.parentNode) img.parentNode.insertBefore(label, img.nextSibling);
+    } catch (e) {}
+  }
+  function showFallbackFor(id, reason) {
+    let imgs;
+    try { imgs = document.querySelectorAll('img'); } catch (e) { return; }
+    Array.prototype.forEach.call(imgs, function (img) {
+      if (img.dataset && img.dataset.pid === id) showFallback(img, reason);
+    });
+  }
 
   function src(p) {
     if (!p) return '';
     if (p.url) return p.url;
-    if (p.blob) {
-      if (!blobUrls.has(p.id)) blobUrls.set(p.id, URL.createObjectURL(p.blob));
-      return blobUrls.get(p.id);
+    if (blobUrls.has(p.id)) return blobUrls.get(p.id);
+    if (p.blob) { // 옛 메모리 레코드 호환 (마이그레이션 전 테스트 등)
+      try { const u0 = URL.createObjectURL(p.blob); blobUrls.set(p.id, u0); return u0; }
+      catch (e) { diag('blob-url-fail', p.id, e && e.message); }
     }
-    return '';
+    // 로컬 사진인데 아직 URL 이 없다 — immutable blobs 저장소에서 비동기로 다시 읽는다
+    recover(p.id);
+    return PLACEHOLDER;
   }
   function revoke(id) {
     if (blobUrls.has(id)) { try { URL.revokeObjectURL(blobUrls.get(id)); } catch (e) {} blobUrls.delete(id); }
@@ -31,14 +100,87 @@
   function isSrcFor(p, s) {
     if (!p || !s) return false;
     if (p.url) return p.url === s || p.thumbUrl === s;
-    if (p.blob) return blobUrls.get(p.id) === s;
-    return false;
+    return blobUrls.get(p.id) === s;
   }
-  /** blob URL 이 만료·해제됐을 때 p.blob 으로 새 objectURL 을 한 번 만든다 */
+  /** blobs 저장소에서 원본을 새로 읽어 새 objectURL 을 만든다 (화면의 모든 <img data-pid> 도 같이 갈아끼움) */
+  function recover(id) {
+    if (!id) return Promise.resolve('');
+    if (blobJobs.has(id)) return blobJobs.get(id);
+    const last = failedAt.get(id) || 0;
+    if (missingIds.has(id) && Date.now() - last < 4000) return Promise.resolve('');
+    const job = (async function () {
+      let url = '';
+      try {
+        const rec = await V.db.get('blobs', id);
+        if (rec && rec.blob && typeof rec.blob.size === 'number' && rec.blob.size > 0) {
+          url = URL.createObjectURL(rec.blob);
+        } else {
+          diag('blob-missing', id, rec ? ('size=' + (rec.blob && rec.blob.size)) : 'no-record');
+        }
+      } catch (e) { diag('blob-read-fail', id, e && e.message); }
+      if (!url) {
+        missingIds.add(id); failedAt.set(id, Date.now());
+        showFallbackFor(id, 'blob-missing');
+        return '';
+      }
+      const old = blobUrls.get(id) || '';
+      blobUrls.set(id, url);
+      missingIds.delete(id);
+      if (old && old !== url) { try { URL.revokeObjectURL(old); } catch (e) {} }
+      swapDom(id, old, url);
+      return url;
+    })();
+    blobJobs.set(id, job);
+    job.then(function () { blobJobs.delete(id); }, function () { blobJobs.delete(id); });
+    return job;
+  }
+  /** legacy 이름 — 이제는 항상 blobs 저장소에서 새 objectURL 을 만든다 */
   function refreshUrl(p) {
-    if (!p || !p.blob) return '';
-    revoke(p.id);
-    return src(p);
+    if (!p || !p.id) return '';
+    return blobUrls.get(p.id) || src(p);
+  }
+  /** 로컬 사진들의 objectURL 을 blobs 저장소에서 새로 읽어 다시 만든다 (열 때 · AI 끝난 뒤) */
+  async function hydrate(photos) {
+    const list = (photos || []).filter(function (p) { return p && p.id && isLocal(p); });
+    if (!list.length || !V.db) return { total: 0, ok: 0, fail: 0 };
+    let recs = [];
+    try { recs = await V.db.getMany('blobs', list.map(function (p) { return p.id; })); }
+    catch (e) { diag('hydrate-read-fail', '', e && e.message); return { total: list.length, ok: 0, fail: list.length }; }
+    let ok = 0, fail = 0;
+    list.forEach(function (p, i) {
+      const rec = recs[i];
+      if (rec && rec.blob && typeof rec.blob.size === 'number' && rec.blob.size > 0) {
+        let url = '';
+        try { url = URL.createObjectURL(rec.blob); } catch (e) { diag('blob-url-fail', p.id, e && e.message); }
+        if (url) {
+          const old = setBlobUrl(p.id, url);
+          if (old && old !== url) swapDom(p.id, old, url);
+          ok += 1;
+          return;
+        }
+      }
+      fail += 1; missingIds.add(p.id); failedAt.set(p.id, Date.now());
+      diag('blob-missing', p.id, rec ? ('size=' + (rec.blob && rec.blob.size)) : 'no-record');
+    });
+    return { total: list.length, ok: ok, fail: fail };
+  }
+  async function blobOf(id) {
+    try { const rec = await V.db.get('blobs', id); return rec && rec.blob && rec.blob.size > 0 ? rec.blob : null; }
+    catch (e) { diag('blob-read-fail', id, e && e.message); return null; }
+  }
+  async function ensureUrl(id) {
+    if (blobUrls.has(id)) return blobUrls.get(id);
+    return recover(id);
+  }
+  /** 렌더 직후 — 로컬 사진 자리가 아직 비어 있으면 다시 읽어 채운다 / 빈 src 는 안내 라벨로 */
+  function checkDom(root) {
+    if (!root || !root.querySelectorAll) return;
+    Array.prototype.forEach.call(root.querySelectorAll('img'), function (img) {
+      const pid = (img.dataset && img.dataset.pid) || '';
+      const s = img.getAttribute('src') || '';
+      if (!s && pid) showFallback(img, 'empty-src');
+      else if (s === PLACEHOLDER && pid) recover(pid);
+    });
   }
   /**
    * 작은 카드용 썸네일
@@ -66,26 +208,64 @@
       img.src = url;
     });
   }
-  /** AI에게 보낼 360px JPEG inline_data — 구글 포토는 Worker(/thumb)로 받아야 캔버스가 오염되지 않는다 */
+  /**
+   * AI에게 보낼 360px JPEG inline_data
+   * - 구글 포토: Worker(/thumb)로 받아야 캔버스가 오염되지 않는다
+   * - 로컬: 화면에 띄운 objectURL 을 건드리지 않고, blobs 저장소에서 방금 읽은 Blob 으로
+   *   createImageBitmap(blob) → .close() (또는 임시 objectURL → 즉시 revoke) 로 그린다
+   */
   async function thumbPart(p, size) {
-    let c = null;
+    const px = size || 360;
+    let c = null, img = null, tmpUrl = '', bmp = null;
     try {
       const isGp = Boolean(p && (p.gp || p.src === 'gphotos'));
-      const url = isGp ? gp.thumbUrl(p, size || 360) : src(p);
-      if (!url) return null;
-      const img = await loadEl(url, isGp);
-      const iw = img.naturalWidth || img.width || 1, ih = img.naturalHeight || img.height || 1;
-      const scale = Math.min(1, (size || 360) / Math.max(iw, ih));
+      let source = null, iw = 0, ih = 0;
+      if (isGp) {
+        const url = gp.thumbUrl(p, px);
+        if (!url) return null;
+        img = await loadEl(url, true);
+        source = img; iw = img.naturalWidth || img.width || 1; ih = img.naturalHeight || img.height || 1;
+      } else {
+        let blob = await blobOf(p && p.id);
+        if (!blob && p && p.blob) blob = p.blob; // 옛 메모리 레코드 호환
+        if (!blob || !blob.size) { diag('thumb-no-blob', p && p.id, 'blob missing'); return null; }
+        if (typeof window.createImageBitmap === 'function') {
+          try { bmp = await window.createImageBitmap(blob); source = bmp; iw = bmp.width; ih = bmp.height; }
+          catch (e1) { bmp = null; source = null; }
+        }
+        if (!source) {
+          tmpUrl = URL.createObjectURL(blob);
+          img = await loadEl(tmpUrl);
+          source = img; iw = img.naturalWidth || img.width || 1; ih = img.naturalHeight || img.height || 1;
+        }
+      }
+      const scale = Math.min(1, px / Math.max(iw, ih));
       const w = Math.max(1, Math.round(iw * scale)), h = Math.max(1, Math.round(ih * scale));
       c = document.createElement('canvas'); c.width = w; c.height = h;
-      c.getContext('2d').drawImage(img, 0, 0, w, h);
+      const ctx = c.getContext('2d');
+      if (!ctx) return null;
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(source, 0, 0, w, h);
       const data = String(c.toDataURL('image/jpeg', 0.78)).split(',')[1] || '';
       if (!data) return null;
       return { inline_data: { mime_type: 'image/jpeg', data: data } };
-    } catch (e) { return null; }
-    finally { if (c) { try { c.width = 0; c.height = 0; } catch (e) {} } }
+    } catch (e) {
+      diag('thumb-fail', p && p.id, e && e.message);
+      return null;
+    } finally {
+      if (tmpUrl) { try { URL.revokeObjectURL(tmpUrl); } catch (e) {} }
+      if (img) { try { img.src = ''; } catch (e) {} }
+      if (bmp && bmp.close) { try { bmp.close(); } catch (e) {} }
+      if (c) { try { c.width = 0; c.height = 0; } catch (e) {} }
+    }
   }
-  V.photo = { src: src, thumb: thumb, time: time, revoke: revoke, revokeAll: revokeAll, isSrcFor: isSrcFor, refreshUrl: refreshUrl, loadEl: loadEl, thumbPart: thumbPart };
+  V.photo = {
+    src: src, thumb: thumb, time: time, revoke: revoke, revokeAll: revokeAll, isSrcFor: isSrcFor,
+    refreshUrl: refreshUrl, loadEl: loadEl, thumbPart: thumbPart,
+    hydrate: hydrate, recover: recover, ensureUrl: ensureUrl, blobOf: blobOf, isLocal: isLocal,
+    checkDom: checkDom, showFallback: showFallback, diag: diag, swapDom: swapDom, PLACEHOLDER: PLACEHOLDER,
+    urlOf: function (id) { return blobUrls.get(id) || ''; }, urlCount: function () { return blobUrls.size; }
+  };
 
   /* ======================================================================
      구글 포토 공유 링크 — Cloudflare Worker 경유 (Worker 주소는 코드에 넣지 않는다)
@@ -268,7 +448,7 @@
       return {
         id: u.uid('p'), tripId: tripId,
         url: im.url + '=w1600', thumbUrl: im.url + '=w400', gp: im.url, src: 'gphotos',
-        blob: null, date: u.localDateStr(d), takenAt: d.toISOString(), lat: null, lng: null,
+        date: u.localDateStr(d), takenAt: d.toISOString(), lat: null, lng: null,
         caption: '', place: '', w: im.w || 0, h: im.h || 0, name: '', removed: null
       };
     });
@@ -756,8 +936,9 @@
           if (probe.pendingBlobs > probe.peakPending) probe.peakPending = probe.pendingBlobs;
           const meta = out.meta, img = out.img;
           const date = u.localDateStr(meta.taken);
+          // 메타데이터(photos)에는 blob 을 넣지 않는다 — 원본 바이트는 blobs 저장소에 딱 한 번만 쓴다
           const photo = {
-            id: u.uid('p'), tripId: trip.id, blob: img.blob, url: null,
+            id: u.uid('p'), tripId: trip.id, url: null,
             date: date, takenAt: meta.taken.toISOString(), lat: meta.lat, lng: meta.lng,
             caption: '', place: '', w: img.w, h: img.h, name: (f && f.name) || '', removed: null
           };
@@ -767,8 +948,8 @@
           if (!day) { day = { id: u.uid('d'), date: date, title: '', note: '', photos: [] }; trip.days.push(day); }
           day.photos.push(pid);
           light.set(pid, { takenAt: photo.takenAt });
-          await V.db.put('photos', photo); // 구조화 복제로 저장되므로 이 blob 참조를 오래 들고 있지 않는다
-          photo.blob = null; img.blob = null; out.img = null; out.meta = null;
+          await V.db.putPhotoWithBlob(photo, img.blob); // blobs:{id,blob} 한 번 + photos:메타 한 번 (한 트랜잭션)
+          img.blob = null; out.img = null; out.meta = null;
           if (!firstLandscapeId && photo.w >= photo.h) firstLandscapeId = pid;
           addedIds.push(pid);
           probe.saved = addedIds.length;
@@ -813,9 +994,12 @@
         state.view = 0; state.side = 0;
         V.applyNavigation(null);
       } else {
+        const addedMetas = [];
         for (const pid of addedIds) {
-          try { const p = await V.db.get('photos', pid); if (p) state.photos.set(p.id, p); } catch (e) {}
+          try { const p = await V.db.get('photos', pid); if (p) { state.photos.set(p.id, p); addedMetas.push(p); } } catch (e) {}
         }
+        // 새로 담은 로컬 사진의 objectURL 을 blobs 저장소에서 읽어 미리 만들어 둔다
+        if (V.photo && V.photo.hydrate) { try { await V.photo.hydrate(addedMetas); } catch (e) {} }
         V.renderBook();
         const first = V.tripPhotos(trip).find(V.isKeptPhoto);
         if (first) V.goToPhoto(first.id);
