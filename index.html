@@ -190,7 +190,7 @@
           <button class="chip-btn" id="aiKeyOpen" type="button">🔑 Gemini 키 입력</button>
           <span class="ai-state" id="aiState" hidden></span>
         </div>
-        <p class="ai-hint" id="aiHint">Gemini API 키를 넣으면 AI가 <b>사진 전체를 시간순으로 살펴서 중복·연속촬영 컷만 빼고</b>, 여행 제목·날짜별 제목·에디터스 노트·사진별 한 줄 캡션·표지를 써 줘요. 40장씩 나눠 처리하고 배치마다 저장하니, 중간에 끊겨도 이어서 완료할 수 있어요.</p>
+        <p class="ai-hint" id="aiHint">Gemini API 키를 넣으면 AI가 <b>처음 한 번은 사진 전체를 시간순으로 살펴서 중복·연속촬영 컷만 빼고</b>, 여행 제목·표지·표지 장소·목차 소개글·날짜별 제목·에디터스 노트·구체적인 장소 이름·사진별 한 줄 캡션을 써 줘요. <b>그다음부터 AI를 누르면 빼기·살리기와 중복 분류는 그대로 두고 캡션만 다시 써요.</b> 40장씩 나눠 처리하고 배치마다 저장하니, 중간에 끊겨도 이어서 완료할 수 있어요.</p>
         <div class="ai-key-panel" id="aiKeyPanel" hidden>
           <label class="field"><span>Gemini API 키 (이 기기에만 저장)</span><input id="aiKeyInput" type="password" autocomplete="off" spellcheck="false" placeholder="AIza… 또는 AQ.…"></label>
           <label class="field"><span>모델 (기본 gemini-3.5-flash-lite)</span><input id="aiModelInput" type="text" autocomplete="off" spellcheck="false" list="aiModelList" placeholder="gemini-3.5-flash-lite"></label>

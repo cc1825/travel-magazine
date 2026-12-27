@@ -1,5 +1,5 @@
-/* Voyage · 여행 매거진 — offline app-shell cache (v14: 내 여행들 진짜 장수 표시 · 직접 수정한 캡션·장소 AI 덮쓰기 방지 · 앱 안 지도 핀 찍기(#pinSheet · 검색·탭·같은 날 GPS 없는 사진 일괄 적용)) */
-const CACHE = 'voyage-shell-v14';
+/* Voyage · 여행 매거진 — offline app-shell cache (v15: 같은 곳 50m 실제 거리 묶기 · AI 1회차 중복 분류/2회차+ 캡션만 · 빼기·살리기 불변 · 표지 장소·목차 소개글 자동 작성 · 50m 격자·zoom 18 역지오코딩 · AI 구체적 스팟 장소 다듬기) */
+const CACHE = 'voyage-shell-v15';
 const SHELL = [
   './',
   './index.html',

@@ -571,18 +571,21 @@
 
   /* ======================================================================
      GPS → 장소 이름 (OpenStreetMap Nominatim · 무료)
-     - 좌표를 ~250m 격자(0.0025°)로 묶어 한 곳당 한 번만 조회한다.
+     - 좌표를 ~50m 격자(0.0005°)로 묶어 바로 옆 관광지라도 각각 조회한다 (v15 — 예전 250m 격자는 너무 넓었다).
+     - reverse 는 zoom=18 (건물·관광지·POI 수준) — 넓은 카운티·구·리조트 이름보다 구체적인 스팟 이름을 먼저 고른다.
      - 중국(country_code=cn)은 `English · 中文`, 그 밖은 `English · 한글`.
-     - 직접 적은 · 이미 채워진 p.place 는 절대 덮지 않는다.
-     - 캐시: 메모리 + localStorage(voyage.geo.v1, 최대 300칸). 요청 간격 ≥ 1.05초.
+     - 직접 적은 · 이미 채워진 p.place 는 절대 덮지 않는다 (AI 는 곳곳을 더 구체적으로 다듬을 수 있다).
+     - 캐시: 메모리 + localStorage(voyage.geo.v2, 최대 300칸 · 격자 크기가 바뀌어 새 키). 요청 간격 ≥ 1.05초.
      - 중국 본토처럼 Nominatim 이 막히면 js/ai.js batchPrompt 의 places 가 보완한다.
      ====================================================================== */
-  const GEO_LS = 'voyage.geo.v1';
-  const GEO_CELL = 0.0025;     // ≈250m 격자
+  const GEO_LS = 'voyage.geo.v2';
+  const GEO_CELL = 0.0005;     // ≈50m 격자 (v15 — 바로 옆 명소도 따로 조회)
+  const GEO_NEAR_M = 50;       // '같은 곳' 거리 기준 (m)
   const GEO_MAX = 300;         // localStorage 캐시 상한
   const GEO_GAP_MS = 1050;     // Nominatim 요청 간격 (초당 1회 이하)
   const GEO_API = 'https://nominatim.openstreetmap.org/reverse';
   const GEO_TIMEOUT = 8000;
+  const GEO_ZOOM = 18;         // 건물·관광지·POI 수준 (예전 16 = 동네 수준)
   const RE_CJK = /[\u3400-\u9fff\uf900-\ufaff]/;
   const RE_HANGUL = /[\uac00-\ud7a3\u1100-\u11ff\u3130-\u318f]/;
   const RE_LATIN = /^[\x20-\x7e\u00c0-\u024f\u1e00-\u1eff\u2018-\u201f]+$/;
@@ -590,6 +593,14 @@
 
   function geoCellKey(lat, lng) {
     return Math.round(Number(lat) / GEO_CELL) + ',' + Math.round(Number(lng) / GEO_CELL);
+  }
+  /** 두 좌표 사이 거리(m) — Haversine */
+  function geoDistanceM(lat1, lng1, lat2, lng2) {
+    const toRad = Math.PI / 180;
+    const p1 = Number(lat1) * toRad, p2 = Number(lat2) * toRad;
+    const dLat = p2 - p1, dLng = (Number(lng2) - Number(lng1)) * toRad;
+    const a = Math.sin(dLat / 2) * Math.sin(dLat / 2) + Math.cos(p1) * Math.cos(p2) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+    return 2 * 6371000 * Math.asin(Math.min(1, Math.sqrt(a)));
   }
   function geoLoadCache() {
     if (geoCache) return geoCache;
@@ -614,8 +625,9 @@
   }
   function geoPickShort(r) {
     const a = (r && r.address) || {};
-    const list = [r && r.name, a.tourism, a.attraction, a.leisure, a.historic, a.amenity, a.shop,
-      a.neighbourhood, a.suburb, a.city_district, a.city, a.town, a.village, a.county];
+    // 구체적인 POI(건물·관광지·가게)를 먼저, 넓은 동네·도시·카운티 이름은 뒤로 (v15 — zoom 18 POI 수준)
+    const list = [r && r.name, a.attraction, a.tourism, a.historic, a.leisure, a.amenity, a.shop, a.office,
+      a.building, a.neighbourhood, a.quarter, a.suburb, a.city_district, a.town, a.village, a.city, a.county];
     for (let i = 0; i < list.length; i += 1) {
       const v = String(list[i] == null ? '' : list[i]).trim();
       if (v) return v;
@@ -623,7 +635,7 @@
     return '';
   }
   function geoLatinFromAddress(a) {
-    const list = [a.tourism, a.attraction, a.leisure, a.historic, a.neighbourhood, a.suburb, a.city_district, a.city, a.town, a.village, a.county, a.state];
+    const list = [a.attraction, a.tourism, a.historic, a.leisure, a.amenity, a.shop, a.office, a.neighbourhood, a.quarter, a.suburb, a.city_district, a.town, a.village, a.city, a.county, a.state];
     for (let i = 0; i < list.length; i += 1) {
       const v = String(list[i] == null ? '' : list[i]).trim();
       if (v && RE_LATIN.test(v)) return v;
@@ -665,7 +677,7 @@
     if (gap > 0) await geoWait(gap);
     geoLastAt = Date.now();
     const url = GEO_API + '?format=jsonv2&lat=' + encodeURIComponent(Number(lat).toFixed(5)) +
-      '&lon=' + encodeURIComponent(Number(lng).toFixed(5)) + '&zoom=16&addressdetails=1&namedetails=1&accept-language=en';
+      '&lon=' + encodeURIComponent(Number(lng).toFixed(5)) + '&zoom=' + GEO_ZOOM + '&addressdetails=1&namedetails=1&accept-language=en';
     let ctl = null, timer = null;
     try { ctl = window.AbortController ? new window.AbortController() : null; } catch (e) { ctl = null; }
     if (ctl) timer = window.setTimeout(function () { try { ctl.abort(); } catch (e) {} }, GEO_TIMEOUT);
@@ -744,8 +756,8 @@
   }
 
   V.geo = {
-    CELL: GEO_CELL, GAP_MS: GEO_GAP_MS, LS_KEY: GEO_LS, MAX: GEO_MAX,
-    cellKey: geoCellKey, formatPlace: formatPlace, reverse: geoReverse, fill: geoFill, schedule: geoSchedule,
+    CELL: GEO_CELL, NEAR_M: GEO_NEAR_M, ZOOM: GEO_ZOOM, GAP_MS: GEO_GAP_MS, LS_KEY: GEO_LS, MAX: GEO_MAX,
+    cellKey: geoCellKey, distanceM: geoDistanceM, formatPlace: formatPlace, reverse: geoReverse, fill: geoFill, schedule: geoSchedule,
     cacheSize: function () { return geoLoadCache().size; },
     reset: function () { geoCache = null; geoLastAt = 0; geoPending = []; geoScheduled = []; if (geoTimer) { window.clearTimeout(geoTimer); geoTimer = null; } }
   };

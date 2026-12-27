@@ -171,11 +171,13 @@
     });
   }
 
-  /** 예전(v9 이하) 여행 데이터 호환 — cur·lock·an 같은 옛 선별 상태를 v10 의 removed/manual 로 옮기고 지운다 */
+  /** 예전(v9 이하) 여행 데이터 호환 — cur·lock·an 같은 옛 선별 상태를 v10 의 removed/manual 로 옮기고 지운다,
+      v14 이하에서 이미 AI 중복 분류를 마친 여행(ai.at 있음)은 v15 의 1회성 분류를 이미 마친 것으로 표시한다 */
   function normalizeLegacy(trip, photos) {
     let changed = false;
     if (trip.curation) { delete trip.curation; changed = true; }
     if (trip.aiJob && (!trip.aiJob.acc || !Array.isArray(trip.aiJob.photoIds))) { delete trip.aiJob; changed = true; }
+    if (trip.ai && typeof trip.ai === 'object' && !trip.ai.dedupDone && trip.ai.at) { trip.ai.dedupDone = true; changed = true; }
     photos.forEach(function (p) {
       const legacy = p.cur !== undefined || p.lock !== undefined || p.lockSource !== undefined ||
         p.lockReason !== undefined || p.lockGroup !== undefined || p.an !== undefined || p.removed === undefined;
@@ -745,6 +747,9 @@
     if (parts[0] === 'trip') {
       const key = parts[1];
       state.trip[key] = value;
+      // 직접 손으로 적은 표지 장소(city)·목차 소개글(intro)은 AI 가 다시 돌아도 덮쓰지 않는다
+      if (key === 'city') state.trip.cityEdited = true;
+      else if (key === 'intro') state.trip.introEdited = true;
       if (key === 'period') {
         state.trip.periodAuto = value.trim() === '';
         if (state.trip.periodAuto) state.trip.period = computePeriod(state.trip.days);
@@ -786,20 +791,26 @@
     return null;
   }
 
-  /* 같은 장소 일괄 적용 — #photoSheet 을 연 순간의 장소 이름과 ∼250m GPS 격자(V.geo.cellKey)로 묶는다 */
-  let psPlaceOrigin = '', psPlaceKey = '';
+  /* 같은 장소 일괄 적용 (v15) — 둘 다 GPS 가 있으면 이름과 무관하게 실제 거리 50m 안만 묶는다.
+     이름이 같아도 멀리 떨어진 곳은 남남 (예전에는 이름이 같으면 OR 로 묶여 250m 밖까지 바뀌었다).
+     어느 한쪽이라도 GPS 가 없으면 정확히 같은 장소 이름(앞뒤 공백·대소문자 무시)으로만 묶는다. */
+  let psPlaceOrigin = '';
+  const PLACE_NEAR_M = 50;
+  function hasGps(p) {
+    return !!p && p.lat != null && p.lng != null && isFinite(Number(p.lat)) && isFinite(Number(p.lng));
+  }
   function placeGroup(p) {
     const out = [p];
     if (!p) return out;
     const origin = String(psPlaceOrigin || '').trim().toLowerCase();
-    const cell = psPlaceKey || '';
-    if (!origin && !cell) return out;
+    const pGps = hasGps(p);
     tripPhotos(state.trip).forEach(function (q) {
       if (q === p) return;
       let same = false;
-      if (origin && String(q.place || '').trim().toLowerCase() === origin) same = true;
-      if (!same && cell && q.lat != null && q.lng != null && isFinite(q.lat) && isFinite(q.lng) && V.geo) {
-        if (V.geo.cellKey(q.lat, q.lng) === cell) same = true;
+      if (pGps && hasGps(q)) {
+        same = !!(V.geo && V.geo.distanceM && V.geo.distanceM(p.lat, p.lng, q.lat, q.lng) <= PLACE_NEAR_M);
+      } else if (origin) {
+        same = String(q.place || '').trim().toLowerCase() === origin;
       }
       if (same) out.push(q);
     });
@@ -813,7 +824,9 @@
     psPlaceApply.hidden = false;
     psPlaceApply.disabled = false;
     psPlaceApply.textContent = '같은 곳 ' + n + '장 적용';
-    psPlaceApply.title = '장소가 같거나 ∼250m 안에 찍은 사진 ' + n + '장의 장소를 한 번에 바꿔요';
+    psPlaceApply.title = hasGps(p)
+      ? '50m 안에 찍은 사진 ' + n + '장의 장소를 한 번에 바꿔요'
+      : '같은 장소 이름으로 묶인 사진 ' + n + '장의 장소를 한 번에 바꿔요';
   }
   async function applyPlaceToGroup() {
     const p = state.photos.get(sheetPhotoId); if (!p) return;
@@ -857,9 +870,8 @@
     psNext.disabled = !loc || !day || loc.index === day.photos.length - 1;
     psHero.disabled = !loc || loc.index === 0;
     psHero.textContent = (loc && loc.index === 0) ? '✓ 이 날의 대표 사진' : '이 날의 대표 사진';
-    // 같은 장소 일괄 적용의 기준 — 시트를 연 순간의 장소 이름과 GPS ∼250m 격자
+    // 같은 장소 일괄 적용의 기준 — 시트를 연 순간의 장소 이름 (GPS 가 있으면 50m 거리로만 묶는다)
     psPlaceOrigin = String(p.place || '').trim();
-    psPlaceKey = (hasGps && isFinite(Number(p.lat)) && isFinite(Number(p.lng)) && V.geo) ? V.geo.cellKey(p.lat, p.lng) : '';
     updatePlaceApply();
   }
   /** "40.1421, 94.6620" 같은 좌표 문자열을 위도·경도로 — 구글 지도에서 길게 눌러 복사한 값 */
@@ -1531,9 +1543,15 @@
     if (document.activeElement !== mgEls.model) mgEls.model.value = cfg.model;
 
     const js = ai.jobState(trip);
+    const dedupDone = ai.isDedupDone(trip);
     if (!ai.isBusy()) {
       mgEls.run.disabled = false;
-      mgEls.run.textContent = js ? ('▶ 이어서 완료하기 (' + (js.done + 1) + '/' + js.total + ' 배치부터)') : '✨ AI로 저널 정리하기';
+      if (js) mgEls.run.textContent = '▶ 이어서 완료하기 (' + (js.done + 1) + '/' + js.total + ' 배치부터)';
+      else if (dedupDone) mgEls.run.textContent = '✨ 캡션 다시 잡기';
+      else mgEls.run.textContent = '✨ AI로 저널 정리하기';
+      mgEls.run.title = dedupDone
+        ? '빼기·살리기와 중복 분류는 그대로 두고, 캡션과 빈 소개글·표지 장소·장소만 다시 씁니다'
+        : '사진 전체를 보고 중복·연속촬영 컷만 빼고, 캡션·제목·날짜 노트·표지·표지 장소·목차 소개글을 씁니다 (처음 1회)';
       if (!aiNoteText && js) {
         aiNoteText = 'AI 정리가 배치 ' + js.done + '/' + js.total + '까지 저장돼 있어요 — 「이어서 완료하기」를 누르면 그다음 배치부터 이어서 완료해요.';
         aiNoteError = false;
