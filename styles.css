@@ -67,10 +67,7 @@ img { -webkit-user-drag: none; }
   white-space: nowrap;
 }
 .btn-ghost:hover { background: var(--ink); color: var(--cream); border-color: var(--ink); }
-.btn-ghost .plus { color: var(--terra); font-weight: 600; transition: color .2s; }
-.btn-ghost:hover .plus { color: var(--terra-soft); }
 .btn-ghost .btn-ico { width: 10px; height: 10px; display: inline-block; vertical-align: -1px; margin-right: 5px; }
-.lbl-short { display: none; }
 
 /* ---------- stage & book ---------- */
 .stage {
@@ -172,7 +169,7 @@ img { -webkit-user-drag: none; }
 figure.photo { position: relative; overflow: hidden; margin: 0; background: #ddd5c8; cursor: zoom-in; border-radius: 2px; }
 figure.photo img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform .9s cubic-bezier(.2, .7, .2, 1); }
 figure.photo:hover img { transform: scale(1.035); }
-/* v23 — flash 링은 ::before (★ PICK 강조 테두리가 ::after 를 쓰므로 겹치지 않게 분리) */
+/* flash 링은 ::before — ★ PICK 강조 테두리(::after)와 겹치지 않게 분리 */
 figure.photo.flash::before { content: ""; position: absolute; inset: 0; border: 2px solid var(--terra); animation: flashRing 1.7s ease-out forwards; pointer-events: none; z-index: 4; }
 @keyframes flashRing { 0% { opacity: 1; box-shadow: inset 0 0 0 0 rgba(191, 91, 58, .35); } 70% { opacity: .9; box-shadow: inset 0 0 0 26px rgba(191, 91, 58, .12); } 100% { opacity: 0; } }
 .photo-no {
@@ -345,14 +342,13 @@ figure.photo.flash::before { content: ""; position: absolute; inset: 0; border: 
 }
 
 .day-gallery { padding: 40px 50px 26px 42px; overflow-y: auto; }
-.gal-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 6px; }
 .gal-kicker { font-size: 9.5px; font-weight: 700; letter-spacing: .24em; color: var(--terra); }
 .gal-daymark { font-size: 9.5px; font-weight: 600; letter-spacing: .2em; color: var(--muted); }
 .gal-note {
   margin: 4px 0 16px; font-family: var(--serif); font-weight: 400; font-size: 19px; line-height: 1.55; color: var(--ink);
   letter-spacing: -.002em; flex: none;
 }
-/* v20 — EDITOR’S NOTE 를 DAY 오프너(날짜 제목 바로 아래)로 이동 */
+/* EDITOR’S NOTE — 그날 전체의 도입 글이라 DAY 오프너(날짜 제목 바로 아래)에 둔다 */
 .opener-note { flex: none; margin: 0 0 18px; }
 .opener-note-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 4px; }
 .opener-note .gal-note { margin: 0; }
@@ -361,10 +357,10 @@ figure.photo.flash::before { content: ""; position: absolute; inset: 0; border: 
 .gal-grid.layout-1.fit-contain .photo { background: var(--paper-warm); }
 .gal-grid.layout-1.fit-contain .photo img { object-fit: contain; }
 .gal-grid.layout-2 { grid-template-columns: 1fr 1fr; grid-template-rows: minmax(0, 1fr); gap: 18px; padding: 6px 4px 2px; }
-/* v20 2장 stack — 가로 사진 2장을 위·아래로 넓게 쌓는다 */
+/* 2장 stack — 가로 사진이 하나라도 있으면 위·아래로 넓게 쌓는다 */
 .gal-grid.layout-2.stack { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; padding: 4px 2px 2px; }
 .gal-grid.layout-3 { grid-template-columns: 1.04fr 1fr; grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
-/* v19 3장 비대칭 3-cut 변형 — 세로 메인 우측(rev) · 가로 메인 상단(alt). 모두 빈 칸 0 */
+/* 3장 비대칭 3-cut 변형 — 세로 메인 우측(rev) · 가로 메인 상단(alt). 모두 빈 칸 0 */
 .gal-grid.layout-3.rev { grid-template-columns: 1fr 1.04fr; }
 .gal-grid.layout-3.rev .ph-card:nth-child(1) { grid-column: 2; grid-row: 1 / span 2; }
 .gal-grid.layout-3.rev .ph-card:nth-child(2) { grid-column: 1; grid-row: 1; }
@@ -373,7 +369,7 @@ figure.photo.flash::before { content: ""; position: absolute; inset: 0; border: 
 .gal-grid.layout-3.alt .ph-card:nth-child(1) { grid-column: 1 / span 2; grid-row: 1; }
 .gal-grid.layout-3.alt .ph-card:nth-child(2) { grid-column: 1; grid-row: 2; }
 .gal-grid.layout-3.alt .ph-card:nth-child(3) { grid-column: 2; grid-row: 2; }
-/* v20 3장 btm — 위 좌·우 2칸 + 아래 와이드 큰 칸 (p2 세로 제외) */
+/* 3장 btm — 위 좌·우 2칸 + 아래 와이드 큰 칸 */
 .gal-grid.layout-3.btm { grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1.3fr; }
 .gal-grid.layout-3.btm .ph-card:nth-child(1) { grid-column: 1; grid-row: 1; }
 .gal-grid.layout-3.btm .ph-card:nth-child(2) { grid-column: 2; grid-row: 1; }
@@ -382,7 +378,7 @@ figure.photo.flash::before { content: ""; position: absolute; inset: 0; border: 
 .gal-empty { font-family: var(--serif); font-style: italic; font-size: 18px; color: var(--muted); text-align: center; padding: 0 24px; }
 .gal-grid.layout-3 .ph-card:nth-child(1) { grid-row: 1 / span 2; }
 .gal-grid.layout-4 { grid-template-columns: 1fr 1fr; grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
-/* v20 4장 feat — 위 와이드 1장(p0) + 아래 3장 1행 (p0 가로 · 직전 4장이 layout-4 였거나 하이라이트 포함) */
+/* 4장 feat — 위 와이드 1장(p0) + 아래 3장 1행 (p0 가로 · 직전 4장이 layout-4 였거나 하이라이트 포함) */
 .gal-grid.layout-4.feat { grid-template-columns: 1fr 1fr 1fr; grid-template-rows: 1.35fr 1fr; }
 .gal-grid.layout-4.feat .ph-card:nth-child(1) { grid-column: 1 / span 3; grid-row: 1; }
 .gal-grid.layout-4.feat .ph-card:nth-child(2) { grid-column: 1; grid-row: 2; }
@@ -399,11 +395,10 @@ figure.photo.flash::before { content: ""; position: absolute; inset: 0; border: 
   margin: 4px 6px; align-self: center; height: auto;
 }
 .ph-card.polaroid:nth-child(2) { transform: rotate(1.5deg); }
-/* v20 — 그리드 행 높이만큼 늘어나지 않고 사진(3:4) + 캡션 높이만큼만 감싼다 (하단 흰 여백 제거) */
+/* 그리드 행 높이만큼 늘어나지 않고 사진(3:4) + 캡션 높이만큼만 감싼다 (하단 흰 여백 0) */
 .ph-card.polaroid .photo { flex: none; width: 100%; height: auto; aspect-ratio: 3 / 4; object-fit: cover; }
 .ph-card.polaroid .cap { margin-top: 9px; padding: 0 3px 2px; }
-/* AI 하이라이트가 단독 풀샷이 아닌 페이지 칸에 들어갈 때 그 칸 강조 (순서는 그대로)
-   v23 — inset box-shadow 는 <img> 아래에 깔려 왼쪽만 보이던 버그 → ::after 테두리 오버레이로 4면 모두 선명하게 */
+/* AI 하이라이트가 단독 풀샷이 아닌 페이지 칸에 들어갈 때 그 칸 강조 (순서는 그대로) — ::after 를 쓰면 <img> 위에 4면 테두리가 모두 보인다 */
 .ph-card.hi .photo::after {
   content: ''; position: absolute; inset: 0; border: 2px solid var(--terra);
   pointer-events: none; z-index: 3; box-sizing: border-box;
@@ -681,7 +676,7 @@ figure.photo.flash::before { content: ""; position: absolute; inset: 0; border: 
 .pin-place-state { margin: -2px 0 0; font-size: 10.5px; line-height: 1.5; color: var(--muted); }
 .pin-place-state.is-note { color: var(--terra-deep); font-weight: 600; }
 .pin-place-state:empty { display: none; }
-/* v23 — 직접 적은 이름은 지키면서 핀 자리에서 찾은 이름을 한 탭으로 적용 */
+/* 직접 적은 이름은 지키면서 핀 자리에서 찾은 이름을 한 탭으로 적용 */
 .pin-found {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   padding: 8px 10px; border: 1px solid rgba(191, 91, 58, .35); border-radius: 6px;
@@ -739,7 +734,7 @@ figure.photo.flash::before { content: ""; position: absolute; inset: 0; border: 
   border-radius: 6px; padding: 10px 11px; margin-bottom: 8px;
 }
 .mg-ai-actions { display: flex; align-items: stretch; gap: 8px; }
-/* v24 — AI로 정리 항목 체크박스 (칩 한 줄 · 좁으면 줄바꿈) */
+/* AI로 정리 항목 체크박스 (칩 한 줄 · 좁으면 줄바꿈) */
 .mg-ai-opts { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 5px; }
 .ai-opt {
   display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 10px 0 8px;
@@ -849,7 +844,7 @@ figure.photo.flash::before { content: ""; position: absolute; inset: 0; border: 
 .mg-pdf:hover { background: var(--ink); border-color: var(--ink); color: var(--cream); }
 .mg-done { height: 36px; padding: 0 18px; border-radius: 999px; border: 1px solid var(--ink); background: var(--ink); color: var(--cream); font-size: 12.5px; font-weight: 600; cursor: pointer; white-space: nowrap; margin-left: auto; }
 .mg-done:hover { background: var(--terra-deep); border-color: var(--terra-deep); }
-/* v20 중복 사진 비교 — 제외됨 탭의 AI 중복 카드 톡하면 #dupSheet */
+/* 중복 사진 비교 — 제외됨 탭의 AI 중복 카드를 누르면 #dupSheet */
 .mg-card.is-dup { cursor: pointer; }
 .mg-card.is-dup:hover { border-color: var(--terra); }
 .mg-mini.dup { color: var(--slate); border-color: rgba(63, 90, 110, .45); }
@@ -880,7 +875,7 @@ figure.photo.flash::before { content: ""; position: absolute; inset: 0; border: 
 .dup-done { height: 36px; padding: 0 18px; border-radius: 999px; border: 1px solid var(--ink); background: var(--ink); color: var(--cream); font-size: 12.5px; font-weight: 600; cursor: pointer; white-space: nowrap; margin-left: auto; }
 .dup-done:hover { background: var(--terra-deep); border-color: var(--terra-deep); }
 
-/* ---------- 풀스크린 슬라이드쇼 (v18 · v20 SVG 아이콘) ---------- */
+/* ---------- 풀스크린 슬라이드쇼 ---------- */
 .slide-overlay {
   position: fixed; inset: 0; z-index: 4000; background: #14110e; color: #fbf6ec; overflow: hidden;
   -webkit-user-select: none; user-select: none; touch-action: pan-y;
@@ -974,8 +969,6 @@ figure.photo.flash::before { content: ""; position: absolute; inset: 0; border: 
   .btn-ghost { height: 32px; padding: 0 12px; font-size: 12px; }
   .topbar-actions { gap: 5px; }
   .topbar-actions .btn-ghost { padding: 0 9px; }
-  .lbl-long { display: none; }
-  .lbl-short { display: inline; }
 
   .stage { padding: 0; }
   .nav-arrow { display: none; }
@@ -1085,7 +1078,7 @@ figure.photo.flash::before { content: ""; position: absolute; inset: 0; border: 
   .day-cont .gal-grid.layout-1 .photo { height: 56vh; }
   .day-cont .gal-grid.layout-2 .photo { height: 36vh; }
   .day-cont .gal-grid.layout-2.stack .photo { height: 27vh; }
-  /* v22 — 가로+세로가 섞인 2장 stack: 두 칸을 똑같은 높이로 나누지 않고 사진마다 실제 비율(--ar = w/h)대로 높이를 가변 배분한다.
+  /* 가로+세로가 섞인 2장 stack: 두 칸을 똑같은 높이로 나누지 않고 사진마다 실제 비율(--ar = w/h)대로 높이를 가변 배분한다.
      가로 사진은 가로형(전체 너비), 세로 사진은 길쭉한 세로형 — 화면 높이 한도(42vh) 안에서 비율을 지키고, 한도에 걸리면 좁아져서 가운데 정렬 */
   .gal-grid.layout-2.stack .ph-card .photo,
   .day-cont .gal-grid.layout-2.stack .ph-card .photo {
@@ -1104,7 +1097,7 @@ figure.photo.flash::before { content: ""; position: absolute; inset: 0; border: 
   .day-cont .gal-grid.layout-4.feat .ph-card:nth-child(1) .photo { height: 34vh; }
   .day-cont .gal-grid.layout-4.feat .ph-card:nth-child(n+2) .photo { height: 20vh; }
   .ph-card .cap-text { font-size: 13px; }
-  /* v20 폴라로이드 — 카드가 행 높이로 늘어나지 않게(하단 흰 여백 0) · 사진은 3:4 · 페이지 세로 가운데 */
+  /* 폴라로이드 — 카드가 행 높이로 늘어나지 않게(하단 흰 여백 0) · 사진은 3:4 · 페이지 세로 가운데 */
   .ph-card.polaroid { padding: 8px 8px 12px; margin: 2px 2px 0; transform: rotate(-1deg); align-self: center; height: auto; }
   .ph-card.polaroid:nth-child(2) { transform: rotate(1.1deg); }
   .gal-grid.layout-2.polaroid { align-content: center; }
@@ -1189,192 +1182,7 @@ figure.photo.flash::before { content: ""; position: absolute; inset: 0; border: 
   .ps-place-apply { padding: 6px 9px; font-size: 10px; }
 }
 
-/* ==========================================================================
-   Print — A4 가로(Landscape) 2쪽 펼침면 매거진 (v16)
-   - 설계 단위는 가로 297 시트(mm). 기본 `--mm` 은 1mm 다 (v13 의 100vw / 297 은
-     iOS Safari 인쇄 미리보기에서 100vw 가 A4 용지가 아니라 아이폰 뷰포트(≈390px)로 계산돼
-     종이 왼쪽 위에 40% 크기로 찍혔다 → v16 에서 mm 로 되돌림).
-   - 용지 방향·인쇄 여백은 브라우저가 정한다: 가로 용지(297mm)면 시트 297×208mm 가 꽉 차고,
-     세로 용지(210mm)거나 iOS Safari 처럼 @page size 를 무시하고 여백을 두는 인쇄에서도
-     용지 너비에 맞춰 비례해 들어가도록, 인쇄 컨테이너(#printRoot) 폭을 기준으로 한
-     컨테이너 단위(cqw)로 `--mm` 를 다시 계산한다 (`@supports` 미지원이면 1mm 그대로).
-     (orientation 미디어 쿼리는 쓰지 않는다 — Chromium 인쇄는 용지 방향과 무관하게 항상 portrait 로,
-      iOS Safari 는 폰 화면 방향으로 평가해서 가로 용지 인쇄를 다시 작게 만들 수 있다.)
-   - iOS Safari 인쇄는 반투명 그라디언트의 투명도를 잃고 불투명 단색으로 덮어 버린다
-     (가운데 접힘선이 진한 갈색 바, 표지 전체가 검은색으로 찍힌 원인). 그래서 인쇄 구역에는
-     그라디언트·반투명 색을 한 곳도 쓰지 않는다: --line/--line-soft 를 단색 hex 로 바꾸고
-     접힘선은 1px 단색 헤어라인, 표지 어둡게 덮는 pc-shade 는 인쇄하지 않으며 가독성은 text-shadow 로.
-   - WebKit 인쇄의 빈 쪽·잘림 원인 제거: font-size:0, 펼침면 display:grid, break-inside:avoid,
-     beforeprint DOM 변경. 펼침면은 표(table) 두 칸 + 고정 높이 안쪽 flex 열.
-   ========================================================================== */
-#printRoot { display: none; }
-@page { size: A4 landscape; margin: 0; }
-@media print {
-  html, body { height: auto !important; min-height: 0 !important; background: #fff !important; overflow: visible !important; margin: 0 !important; padding: 0 !important; }
-  body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-  #app, .sheet-backdrop, .drop-overlay, .busy, .toast, #slideOverlay { display: none !important; }
-  #printRoot {
-    display: block !important; width: 100%; margin: 0; padding: 0;
-    --mm: 1mm;
-    --pt: 1pt;
-    /* 반투명 색도 인쇄 엔진에서 불투명하게 뭉개질 수 있어 인쇄용 선 색은 단색 hex 로 고정한다 */
-    --line: #dcdad5;
-    --line-soft: #e9e7e2;
-    container-type: inline-size;
-  }
-  /* 인쇄 용지 내용 폭(≈ #printRoot 폭)에 시트 297 단위를 맞춘다 — 가로 297mm·세로 210mm·여백이 있는 인쇄 모두 비례해 꽉 참 */
-  @supports (width: 1cqw) {
-    #printRoot {
-      --mm: min(1mm, calc(100cqw / 297));
-      --pt: calc(var(--mm) * 0.352778);
-    }
-  }
-  .print-page {
-    width: calc(var(--mm)*297); height: calc(var(--mm)*208); box-sizing: border-box; position: relative; overflow: hidden; margin: 0;
-    page-break-after: always; break-after: page;
-    background: var(--paper); color: var(--ink);
-    display: flex; flex-direction: column;
-    -webkit-print-color-adjust: exact; print-color-adjust: exact;
-  }
-  .print-page:last-child { page-break-after: auto; break-after: auto; }
-
-  /* ---------- 가로 2쪽 펼침면 공통 (표 두 칸 + 고정 높이 안쪽 열) ---------- */
-  .ps-spread { display: table; table-layout: fixed; width: 100%; border-collapse: collapse; }
-  /* 가운데 책 접힘선 — 그라디언트·투명도 없이 아주 옅은 단색 헤어라인 하나만 (iOS 인쇄에서 갈색 바로 뭉개지지 않게) */
-  .ps-gutter {
-    position: absolute; left: 50%; top: 0; bottom: 0; width: calc(var(--mm)*0.35); margin-left: calc(var(--mm)*-0.175);
-    background: #e6dfd2; pointer-events: none;
-  }
-  .ps-half { display: table-cell; width: 50%; vertical-align: top; box-sizing: border-box; padding: calc(var(--mm)*15) calc(var(--mm)*13) calc(var(--mm)*11); }
-  .ps-left { padding-left: calc(var(--mm)*18); padding-right: calc(var(--mm)*12); }
-  .ps-right { padding-left: calc(var(--mm)*12); padding-right: calc(var(--mm)*18); }
-  .ps-inner { height: calc(var(--mm)*182); display: flex; flex-direction: column; overflow: hidden; }
-
-  /* ---------- 표지 (가로 풀블리드) ---------- */
-  .print-cover { padding: 0; color: var(--cream); background: #2e2a25; }
-  .print-cover .pc-bg { position: absolute; inset: 0; }
-  .print-cover .pc-bg img { width: 100%; height: 100%; object-fit: cover; display: block; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-  /* 표지 사진은 어둡게 덮지 않고 풀블리드로 선명하게 — 예전 .pc-shade 그라디언트는 iOS 인쇄에서 새까맣게 덮였다 */
-  .print-cover .pc-shade { display: none; }
-  .print-cover.no-photo { background: var(--paper-warm); color: var(--ink); }
-  .print-cover.no-photo .pc-kicker { color: var(--terra); }
-  .print-cover.no-photo .pc-foot span b { color: var(--muted); }
-  .print-cover.no-photo .pc-foot { border-top-color: var(--line); }
-  .print-cover .pc-content { position: relative; z-index: 1; height: calc(var(--mm)*208); box-sizing: border-box; display: flex; flex-direction: column; padding: calc(var(--mm)*18) calc(var(--mm)*20) calc(var(--mm)*13); }
-  /* 사진 위 흰 글씨 가독성 — 배경·불투명도 없이 은은한 그림자만 */
-  .print-cover:not(.no-photo) .pc-content { text-shadow: 0 1px 3px #1a1510, 0 2px 18px #1a1510; }
-  .pc-kicker { font-size: calc(var(--pt)*8.5); letter-spacing: .3em; text-transform: uppercase; color: #e3dccf; }
-  .pc-title { margin: auto 0 0; font-family: var(--serif); font-weight: 600; font-size: calc(var(--pt)*58); line-height: .92; letter-spacing: -.01em; max-width: 18ch; }
-  .pc-sub { font-family: var(--serif); font-style: italic; font-size: calc(var(--pt)*15); margin-top: calc(var(--mm)*4); }
-  .pc-foot { margin-top: calc(var(--mm)*6); padding-top: calc(var(--mm)*3.5); border-top: 1px solid #857f77; display: flex; gap: calc(var(--mm)*12); font-size: calc(var(--pt)*9); }
-  .pc-foot span b { display: block; font-size: calc(var(--pt)*7); letter-spacing: .2em; color: #cfc8bb; margin-bottom: calc(var(--mm)*1); font-weight: 700; }
-
-  /* ---------- 공통 타이포 ---------- */
-  .print-eyebrow { font-size: calc(var(--pt)*7.5); font-weight: 700; letter-spacing: .3em; color: var(--terra); text-transform: uppercase; margin: 0; flex: none; }
-  .print-h2 { font-family: var(--serif); font-weight: 600; font-size: calc(var(--pt)*34); line-height: 1; margin: calc(var(--mm)*3) 0 calc(var(--mm)*4); letter-spacing: -.01em; }
-  .print-intro { font-size: calc(var(--pt)*10); line-height: 1.7; color: var(--ink-soft); margin: 0 0 calc(var(--mm)*6); }
-  .print-toc { border-top: 1px solid var(--line); }
-  .print-toc-row { display: flex; gap: calc(var(--mm)*4); align-items: baseline; padding: calc(var(--mm)*3.4) 0; border-bottom: 1px solid var(--line-soft); }
-  .print-toc-row .n { font-family: var(--serif); font-style: italic; color: var(--terra); font-size: calc(var(--pt)*12); width: calc(var(--mm)*8); flex: none; }
-  .print-toc-row .d { font-size: calc(var(--pt)*7); letter-spacing: .18em; color: var(--muted); text-transform: uppercase; }
-  .print-toc-row .t { font-family: var(--serif); font-size: calc(var(--pt)*16); line-height: 1.12; }
-  .print-toc-row .p { margin-left: auto; font-family: var(--serif); font-style: italic; font-size: calc(var(--pt)*12); color: var(--muted); }
-  .print-stats { margin-top: auto; display: flex; gap: calc(var(--mm)*11); padding-top: calc(var(--mm)*4); border-top: 1px solid var(--line); }
-  .print-stats b { font-family: var(--serif); font-weight: 500; font-size: calc(var(--pt)*21); display: block; line-height: 1; }
-  .print-stats span { font-size: calc(var(--pt)*6.5); letter-spacing: .2em; color: var(--muted); }
-  .print-foot { margin-top: auto; padding-top: calc(var(--mm)*2.6); border-top: 1px solid var(--line-soft); display: flex; justify-content: space-between; font-size: calc(var(--pt)*6.5); letter-spacing: .22em; color: var(--muted); text-transform: uppercase; flex: none; }
-
-  /* ---------- 목차(왼쪽) / 동선(오른쪽) ---------- */
-  .print-mapbox { background: var(--paper-warm); }
-  .print-route-h { font-family: var(--serif); font-weight: 600; font-size: calc(var(--pt)*24); margin: calc(var(--mm)*3) 0 calc(var(--mm)*5); letter-spacing: -.01em; flex: none; }
-  .print-route { margin: 0; padding: 0; list-style: none; columns: 2; column-gap: calc(var(--mm)*8); column-fill: auto; flex: 1; min-height: 0; }
-  .print-route li { display: flex; gap: calc(var(--mm)*2.5); font-size: calc(var(--pt)*9); line-height: 1.45; margin-bottom: calc(var(--mm)*3); break-inside: avoid; }
-  .print-route li b { color: var(--terra); font-size: calc(var(--pt)*8.5); flex: none; }
-  .print-route li > span { color: var(--ink-soft); font-weight: 600; }
-  .print-route li > span > span { color: var(--muted); font-size: calc(var(--pt)*8); display: block; font-family: var(--serif); font-style: italic; font-weight: 400; }
-  .print-map-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: calc(var(--mm)*2); border: 1px dashed var(--line); border-radius: 3px; font-size: calc(var(--pt)*10); line-height: 1.6; color: var(--muted); margin: calc(var(--mm)*4) 0 calc(var(--mm)*6); }
-  .print-map-empty b { font-size: calc(var(--pt)*8); letter-spacing: .24em; color: var(--terra); }
-  .ps-mapcap { flex: none; font-size: calc(var(--pt)*8); line-height: 1.5; color: var(--muted); margin: calc(var(--mm)*4) 0 calc(var(--mm)*4); padding-top: calc(var(--mm)*3); border-top: 1px solid var(--line-soft); }
-  .ps-mapcap::before { content: 'ROUTE MAP · '; font-size: calc(var(--pt)*7); letter-spacing: .2em; color: var(--terra); font-weight: 700; }
-
-  /* ---------- 날짜별 펼침면: 왼쪽(제목·대표사진) / 오른쪽(에디터스 노트·사진) ---------- */
-  .print-day-head { display: flex; align-items: center; gap: calc(var(--mm)*3.5); margin-bottom: calc(var(--mm)*2.6); flex: none; }
-  .print-pill { background: var(--terra); color: #fff8ee; font-size: calc(var(--pt)*7.5); font-weight: 700; letter-spacing: .2em; padding: calc(var(--mm)*1.3) calc(var(--mm)*2.6); }
-  .print-day-date { font-size: calc(var(--pt)*7.5); letter-spacing: .2em; color: var(--muted); text-transform: uppercase; }
-  .print-day-title { font-family: var(--serif); font-weight: 600; font-size: calc(var(--pt)*30); line-height: 1.02; margin: 0 0 calc(var(--mm)*4); letter-spacing: -.008em; flex: none; }
-  .print-hero { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
-  .print-hero .ph { flex: 1; min-height: 0; overflow: hidden; background: #ddd5c8; }
-  .print-hero .ph img { width: 100%; height: 100%; object-fit: cover; display: block; }
-  .print-empty { flex: 1; display: flex; align-items: center; justify-content: center; border: 1px dashed var(--line); border-radius: 3px; background: var(--paper-warm); font-family: var(--serif); font-style: italic; font-size: calc(var(--pt)*13); color: var(--muted); margin-bottom: calc(var(--mm)*4); }
-  .print-cap { margin-top: calc(var(--mm)*2.6); display: flex; gap: calc(var(--mm)*2.6); align-items: baseline; flex: none; }
-  .print-cap .no { font-size: calc(var(--pt)*7); font-weight: 700; letter-spacing: .14em; color: var(--terra); flex: none; }
-  .print-cap .place { font-size: calc(var(--pt)*6.5); font-weight: 700; letter-spacing: .18em; color: var(--slate); text-transform: uppercase; display: block; }
-  .print-cap .text { font-family: var(--serif); font-style: italic; font-size: calc(var(--pt)*10.5); line-height: 1.4; color: var(--ink-soft); display: block; }
-  .print-galhead { display: flex; justify-content: space-between; align-items: baseline; flex: none; margin-bottom: calc(var(--mm)*2.6); }
-  .print-gal-kicker { font-size: calc(var(--pt)*7.5); font-weight: 700; letter-spacing: .26em; color: var(--terra); }
-  .print-note { font-family: var(--serif); font-size: calc(var(--pt)*12); line-height: 1.5; margin: 0 0 calc(var(--mm)*4.5); flex: none; }
-  .print-opener-note { flex: none; margin: 0 0 calc(var(--mm)*4); }
-  .print-opener-note .print-note { margin-bottom: 0; }
-  .print-grid { display: grid; gap: calc(var(--mm)*4); flex: 1; min-height: 0; }
-  /* v19 레이아웃 엔진의 1·2·3·4장 페이지 — 빈 칸 0 (2×2 고정 그리드 없음) */
-  .print-grid.p1 { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr); }
-  .print-grid.p1.contain .print-cell .ph { background: var(--paper-warm); }
-  .print-grid.p1.contain .print-cell .ph img { object-fit: contain; }
-  .print-grid.p2 { grid-template-columns: 1fr 1fr; grid-template-rows: minmax(0, 1fr); }
-  .print-grid.p2.pol .print-cell { background: #fffdf9; padding: calc(var(--mm)*3) calc(var(--mm)*3) calc(var(--mm)*2.4); }
-  .print-grid.p3 { grid-template-columns: 1.06fr 1fr; grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
-  .print-grid.p3 > .print-cell:nth-child(1) { grid-column: 1; grid-row: 1 / span 2; }
-  .print-grid.p3 > .print-cell:nth-child(2) { grid-column: 2; grid-row: 1; }
-  .print-grid.p3 > .print-cell:nth-child(3) { grid-column: 2; grid-row: 2; }
-  .print-grid.p3.rev { grid-template-columns: 1fr 1.06fr; }
-  .print-grid.p3.rev > .print-cell:nth-child(1) { grid-column: 2; grid-row: 1 / span 2; }
-  .print-grid.p3.rev > .print-cell:nth-child(2) { grid-column: 1; grid-row: 1; }
-  .print-grid.p3.rev > .print-cell:nth-child(3) { grid-column: 1; grid-row: 2; }
-  .print-grid.p3.alt { grid-template-columns: 1fr 1fr; grid-template-rows: 1.3fr 1fr; }
-  .print-grid.p3.alt > .print-cell:nth-child(1) { grid-column: 1 / span 2; grid-row: 1; }
-  .print-grid.p3.alt > .print-cell:nth-child(2) { grid-column: 1; grid-row: 2; }
-  .print-grid.p3.alt > .print-cell:nth-child(3) { grid-column: 2; grid-row: 2; }
-  .print-grid.p4 { grid-template-columns: 1fr 1fr; grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
-  .print-grid.p4 > .print-cell:nth-child(1) { grid-column: 1; grid-row: 1; }
-  .print-grid.p4 > .print-cell:nth-child(2) { grid-column: 2; grid-row: 1; }
-  .print-grid.p4 > .print-cell:nth-child(3) { grid-column: 1; grid-row: 2; }
-  .print-grid.p4 > .print-cell:nth-child(4) { grid-column: 2; grid-row: 2; }
-  .print-grid.p2.stack { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
-  .print-grid.p3.btm { grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1.3fr; }
-  .print-grid.p3.btm > .print-cell:nth-child(1) { grid-column: 1; grid-row: 1; }
-  .print-grid.p3.btm > .print-cell:nth-child(2) { grid-column: 2; grid-row: 1; }
-  .print-grid.p3.btm > .print-cell:nth-child(3) { grid-column: 1 / span 2; grid-row: 2; }
-  .print-grid.p4.feat { grid-template-columns: 1fr 1fr 1fr; grid-template-rows: 1.35fr 1fr; }
-  .print-grid.p4.feat > .print-cell:nth-child(1) { grid-column: 1 / span 3; grid-row: 1; }
-  .print-grid.p4.feat > .print-cell:nth-child(2) { grid-column: 1; grid-row: 2; }
-  .print-grid.p4.feat > .print-cell:nth-child(3) { grid-column: 2; grid-row: 2; }
-  .print-grid.p4.feat > .print-cell:nth-child(4) { grid-column: 3; grid-row: 2; }
-  .print-cell.hi .ph { box-sizing: border-box; border: calc(var(--mm)*0.7) solid var(--terra); }
-  .print-pick {
-    display: inline-block; padding: calc(var(--mm)*1) calc(var(--mm)*2.4); border: 1px solid var(--terra); color: var(--terra-deep);
-    font-size: calc(var(--pt)*6.5); font-weight: 700; letter-spacing: .2em; text-transform: uppercase;
-  }
-  .print-cell { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
-  .print-cell .ph { flex: 1; min-height: 0; overflow: hidden; background: #ddd5c8; }
-  .print-cell .ph img { width: 100%; height: 100%; object-fit: cover; display: block; }
-  .print-cell .print-cap .text { font-size: calc(var(--pt)*9.5); }
-  .print-empty-grid { flex: 1; display: flex; align-items: center; justify-content: center; border: 1px dashed var(--line); border-radius: 3px; background: var(--paper-warm); font-family: var(--serif); font-style: italic; font-size: calc(var(--pt)*12); color: var(--muted); margin-bottom: calc(var(--mm)*4); text-align: center; padding: 0 calc(var(--mm)*8); }
-  .print-cont { padding: calc(var(--mm)*14) calc(var(--mm)*18) calc(var(--mm)*11); }
-
-  /* ---------- FIN 마무리 페이지 ---------- */
-  .print-fin { padding: calc(var(--mm)*14) calc(var(--mm)*18) calc(var(--mm)*13); align-items: center; justify-content: center; text-align: center; }
-  .print-fin .print-foot { position: absolute; left: calc(var(--mm)*18); right: calc(var(--mm)*18); bottom: calc(var(--mm)*11); width: auto; }
-  .print-fin-inner { display: flex; flex-direction: column; align-items: center; max-width: calc(var(--mm)*190); }
-  .print-fin-rule { width: calc(var(--mm)*16); height: 1px; background: var(--terra); margin: calc(var(--mm)*4) 0 calc(var(--mm)*5); }
-  .print-fin-title { font-family: var(--serif); font-weight: 600; font-size: calc(var(--pt)*54); line-height: 1; letter-spacing: -.01em; margin: 0; }
-  .print-fin-trip { font-family: var(--serif); font-style: italic; font-size: calc(var(--pt)*17); color: var(--ink-soft); margin: calc(var(--mm)*5) 0 0; }
-  .print-fin-meta { font-size: calc(var(--pt)*8); letter-spacing: .22em; color: var(--muted); text-transform: uppercase; margin: calc(var(--mm)*3) 0 0; }
-  .print-fin-stats { display: flex; gap: calc(var(--mm)*14); margin-top: calc(var(--mm)*9); padding-top: calc(var(--mm)*5); border-top: 1px solid var(--line); }
-  .print-fin-stats b { font-family: var(--serif); font-weight: 500; font-size: calc(var(--pt)*24); display: block; line-height: 1; }
-  .print-fin-stats span { font-size: calc(var(--pt)*6.5); letter-spacing: .22em; color: var(--muted); }
-}
-
-/* ---------- 세로형 PDF 만들기 모달 (v21 — js/pdf.js 직접 생성) ---------- */
+/* ---------- 세로형 PDF 만들기 모달 (js/pdf.js 직접 생성) ---------- */
 .pdf-modal {
   position: fixed; inset: 0; z-index: 3100; background: rgba(250, 248, 244, .88); backdrop-filter: blur(7px);
   display: flex; align-items: center; justify-content: center; padding: 20px;

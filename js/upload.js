@@ -8,7 +8,7 @@
   'use strict';
   const u = V.u;
 
-  /* ---------- 사진 미디어 도우미 (v13: 원본 Blob 은 immutable blobs 저장소) ----------
+  /* ---------- 사진 미디어 도우미 (원본 Blob 은 immutable blobs 저장소) ----------
      - 로컬 사진 메타데이터에는 blob 이 없다. 원본은 blobs 저장소 { id, blob } 에 한 번만 쓰고 다시 쓰지 않는다.
      - 화면 표시용 objectURL 은 blobUrls Map 이 들고 있고,
        iOS Safari 가 메모리 압박 등으로 objectURL 을 무효화하면 img error → recover(id) 가
@@ -134,11 +134,6 @@
     job.then(function () { blobJobs.delete(id); }, function () { blobJobs.delete(id); });
     return job;
   }
-  /** legacy 이름 — 이제는 항상 blobs 저장소에서 새 objectURL 을 만든다 */
-  function refreshUrl(p) {
-    if (!p || !p.id) return '';
-    return blobUrls.get(p.id) || src(p);
-  }
   /** 로컬 사진들의 objectURL 을 blobs 저장소에서 새로 읽어 다시 만든다 (열 때 · AI 끝난 뒤) */
   async function hydrate(photos) {
     const list = (photos || []).filter(function (p) { return p && p.id && isLocal(p); });
@@ -261,10 +256,9 @@
   }
   V.photo = {
     src: src, thumb: thumb, time: time, revoke: revoke, revokeAll: revokeAll, isSrcFor: isSrcFor,
-    refreshUrl: refreshUrl, loadEl: loadEl, thumbPart: thumbPart,
+    loadEl: loadEl, thumbPart: thumbPart,
     hydrate: hydrate, recover: recover, ensureUrl: ensureUrl, blobOf: blobOf, isLocal: isLocal,
-    checkDom: checkDom, showFallback: showFallback, diag: diag, swapDom: swapDom, PLACEHOLDER: PLACEHOLDER,
-    urlOf: function (id) { return blobUrls.get(id) || ''; }, urlCount: function () { return blobUrls.size; }
+    checkDom: checkDom, showFallback: showFallback, diag: diag, swapDom: swapDom, PLACEHOLDER: PLACEHOLDER
   };
 
   /* ======================================================================
@@ -571,16 +565,16 @@
 
   /* ======================================================================
      GPS → 장소 이름 (OpenStreetMap Nominatim · 무료)
-     - 좌표를 ~50m 격자(0.0005°)로 묶어 바로 옆 관광지라도 각각 조회한다 (v15 — 예전 250m 격자는 너무 넓었다).
+     - 좌표를 ~50m 격자(0.0005°)로 묶어 바로 옆 관광지라도 각각 조회한다 (넓은 격자는 옆 명소까지 같은 이름으로 묶인다).
      - reverse 는 zoom=18 (건물·관광지·POI 수준) — 넓은 카운티·구·리조트 이름보다 구체적인 스팟 이름을 먼저 고른다.
      - 중국(country_code=cn)은 `English · 中文`, 그 밖은 `English · 한글`.
-     - v23 — name:en 이 없을 때 도시·성(state/city) 이름이 영문 접두사로 붙지 않게 하고, 핀 자리 같은 기능의 영문 이름이 없으면 있는 이름만 반환.
+     - name:en 이 없을 때 도시·성(state/city) 이름이 영문 접두사로 붙지 않게 하고, 핀 자리 같은 기능의 영문 이름이 없으면 있는 이름만 반환.
      - 직접 적은 · 이미 채워진 p.place 는 절대 덮지 않는다 (AI 는 곳곳을 더 구체적으로 다듬을 수 있다).
      - 캐시: 메모리 + localStorage(voyage.geo.v2, 최대 300칸 · 격자 크기가 바뀌어 새 키). 요청 간격 ≥ 1.05초.
      - 중국 본토처럼 Nominatim 이 막히면 js/ai.js batchPrompt 의 places 가 보완한다.
      ====================================================================== */
   const GEO_LS = 'voyage.geo.v2';
-  const GEO_CELL = 0.0005;     // ≈50m 격자 (v15 — 바로 옆 명소도 따로 조회)
+  const GEO_CELL = 0.0005;     // ≈50m 격자 — 바로 옆 명소도 따로 조회
   const GEO_NEAR_M = 50;       // '같은 곳' 거리 기준 (m)
   const GEO_MAX = 300;         // localStorage 캐시 상한
   const GEO_GAP_MS = 1050;     // Nominatim 요청 간격 (초당 1회 이하)
@@ -620,13 +614,13 @@
     geoCache.forEach(function (v, k) { out[k] = v; });
     u.writeLS(GEO_LS, out);
   }
-  function geoWait(ms) { return new Promise(function (resolve) { window.setTimeout(resolve, ms); }); }
+  function geoWait(ms) { return u.wait(ms); }
   function geoCleanPart(s) {
     return String(s == null ? '' : s).replace(/\s+/g, ' ').replace(/^[\s,·\-–—]+|[\s,·\-–—]+$/g, '').slice(0, 48);
   }
   function geoPickShort(r) {
     const a = (r && r.address) || {};
-    // v23 — 핀 좌표에 가장 가까운 구체 지명 우선: 이름 → 관광지·가게·건물 → 도로 → 동네 → 구·도시·카운티
+    // 핀 좌표에 가장 가까운 구체 지명 우선: 이름 → 관광지·가게·건물 → 도로 → 동네 → 구·도시·카운티
     const list = [r && r.name, a.attraction, a.tourism, a.historic, a.leisure, a.amenity, a.shop, a.office,
       a.building, a.road, a.pedestrian, a.neighbourhood, a.quarter, a.suburb, a.town, a.village, a.city_district, a.borough, a.city, a.county];
     for (let i = 0; i < list.length; i += 1) {
@@ -635,7 +629,7 @@
     }
     return '';
   }
-  /** 같은 장소 기능(관광지·가게·건물)의 영문 주소 값만 — 도시·주·카운티 같은 넓은 행정구역 이름은 빌려오지 않는다 (v23) */
+  /** 같은 장소 기능(관광지·가게·건물)의 영문 주소 값만 — 도시·주·카운티 같은 넓은 행정구역 이름은 빌려오지 않는다 */
   function geoLatinFromAddress(a) {
     const keys = ['attraction', 'tourism', 'historic', 'leisure', 'amenity', 'shop', 'office', 'building'];
     for (let i = 0; i < keys.length; i += 1) {
@@ -645,7 +639,7 @@
     return '';
   }
   /** Nominatim reverse 응답 → `English · 中文` (중국) / `English · 한글` (그 밖) · 같으면 하나만
-      v23 — name:en 이 없을 때 도시·성(state/city) 이름이 영문 접두사로 붙던 현상 수정: 핀 자리 자체의 이름이 있으면
+      name:en 이 없을 때 도시·성(state/city) 이름이 영문 접두사로 붙지 않게: 핀 자리 자체의 이름이 있으면
       같은 기능의 영문 이름(name:en · 같은 단계 address 값)만 쓰고, 없으면 있는 이름만 반환한다. */
   function formatPlace(r) {
     if (!r || typeof r !== 'object' || r.error) return '';
@@ -904,10 +898,10 @@
   // 업로드 진행 상태 — 진행 표시·한 장씩 저장(메모리 누적 없음) 검증에 쓴다
   const probe = { busy: false, total: 0, done: 0, saved: 0, failed: 0, skipped: 0, pendingBlobs: 0, peakPending: 0, peakSaved: 0 };
 
-  /* ---------- 중복 사진 지문 (v18) ----------
-     같은 사진을 다시 올리면 자동으로 건너뛴다. 파일명(소문자) + 원본 파일 크기가 같은 사진(가장 안전),
-     이름이 바뀐 복사본은 촬영 시각(takenAt) + 원본 파일 크기가 같을 때만, 예전(v17 이하) 기록처럼
-     파일 크기가 없으면 파일명 + 촬영 시각이 같을 때만 중복으로 본다 — 오탐을 최소화한 키만 쓴다. */
+  /* ---------- 중복 사진 지문 ----------
+     같은 사진을 다시 올리면 자동으로 건너뜬다. 파일명(소문자) + 원본 파일 크기가 같은 사진(가장 안전),
+     이름이 바뀐 복사본은 촬영 시각(takenAt) + 원본 파일 크기가 같을 때만, 파일 크기가 없는 예전 기록은
+     파일명 + 촬영 시각이 같을 때만 중복으로 본다 — 오탐을 최소화한 키만 쓴다. */
   function photoFingerprintKeys(p) {
     const keys = [];
     if (!p) return keys;

@@ -3,10 +3,8 @@
    - trips   : 여행 메타·날짜·사진 ID 목록 (JSON)
    - photos  : 사진 메타데이터만 (JSON — id·tripId·date·caption·place·removed·url…)
    - blobs   : 로컬 사진 원본 바이트 { id, blob } — 한 번 쓰고 절대 다시 쓰지 않는다(immutable)
-   v13 부터 사진 원본(Blob)을 메타데이터와 다른 저장소에 분리한다.
-   iOS Safari(WebKit) 에서는 기존 레코드의 Blob 을 나중에 다시 put 으로 덮어쓰면
-   백킹 스토어가 깨지거나 objectURL 이 무효화되는 일이 있어, AI 편집·캡션·장소 변경 같은
-   메타 수정이 원본 바이트를 건드리지 않게 한다.
+     원본 Blob 을 메타 레코드에 넣고 나중에 덮어쓰면 iOS Safari(WebKit)에서 백킹 스토어가 깨지거나
+     objectURL 이 무효화되므로, 메타 수정이 원본 바이트를 건드리지 않게 저장소를 나눠 둔다.
    ========================================================================== */
 (function (V) {
   'use strict';
@@ -177,6 +175,9 @@
       const out = [];
       for (let i = 0; i < arr.length; i += size) out.push(arr.slice(i, i + size));
       return out;
+    },
+    wait: function (ms) {
+      return new Promise(function (resolve) { window.setTimeout(resolve, ms); });
     },
     nextFrame: function () {
       return new Promise(function (resolve) {

@@ -1,5 +1,5 @@
-/* Voyage · 여행 매거진 — offline app-shell cache (v24: AI로 정리 항목 체크박스 5개 · 고른 항목만 프롬프트·반영 · 중복 제외 체크 시 빼기·살리기 포함 전체를 새로 분류 · job.opts 이어하기) */
-const CACHE = 'voyage-shell-v24';
+/* Voyage · 여행 매거진 — offline app-shell cache (v25: 전체 코드 정리·최적화 — 동작 동일) */
+const CACHE = 'voyage-shell-v25';
 const SHELL = [
   './',
   './index.html',

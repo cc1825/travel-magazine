@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Voyage · 매거진 레이아웃 엔진 (v20·v22) — 순수 계산 모듈 (DOM·저장 없음)
+   Voyage · 매거진 레이아웃 엔진 — 순수 계산 모듈 (DOM·저장 없음)
    100% 시간순: 어느 페이지도 사진 순서를 바꾸지 않는다. 모든 페이지는 시간순 배열의 연속 구간이다.
 
    · 1장 풀샷(solo) · 2장(세로 둘 → 좌우 polaroid / 하나라도 가로 → 위·아래 stack / 그 외 → 2단) ·
@@ -70,50 +70,34 @@
     const n = ids.length;
     const hiIds = ids.filter(function (id) { return !!(flagSet && flagSet[id]); });
     const hasHi = hiIds.length > 0;
-    const base = { ids: ids.slice(), size: n, hiIds: hiIds };
+    const base = { ids: ids.slice(), size: n, hiIds: hiIds, highlight: hasHi };
     if (n === 1) {
       const portrait = isPortrait(ps[0]);
-      const highlight = !!(info && info.highlight) || hasHi;
       return Object.assign(base, {
-        key: '1', cls: 'layout-1 solo' + (portrait ? ' fit-contain' : ''), printCls: 'p1' + (portrait ? ' contain' : ''),
-        solo: true, highlight: highlight, contain: portrait
+        key: '1', cls: 'layout-1 solo' + (portrait ? ' fit-contain' : ''),
+        highlight: !!(info && info.highlight) || hasHi
       });
     }
     if (n === 2) {
-      if (isPortrait(ps[0]) && isPortrait(ps[1])) {
-        return Object.assign(base, { key: '2p', cls: 'layout-2 polaroid', printCls: 'p2 pol', polaroid: true, highlight: hasHi });
-      }
-      // v22: 둘 다 세로일 때만 좌우 폴라로이드. 하나라도 가로면 위/아래 stack — 가로+세로 섞임이 좁은 세로 2단(layout-2)으로
-      // 떨어져 가로 사진 양쪽 얼굴이 잘리던 문제를 막는다 (예전엔 둘 다 가로일 때만 stack)
-      if (isLandscape(ps[0]) || isLandscape(ps[1])) {
-        return Object.assign(base, { key: '2s', cls: 'layout-2 stack', printCls: 'p2 stack', stack: true, highlight: hasHi });
-      }
-      return Object.assign(base, { key: '2', cls: 'layout-2', printCls: 'p2', highlight: hasHi });
+      // 둘 다 세로일 때만 좌우 폴라로이드. 하나라도 가로면 위/아래 stack (좁은 세로 2단에서 가로 사진이 잘리지 않게)
+      if (isPortrait(ps[0]) && isPortrait(ps[1])) return Object.assign(base, { key: '2p', cls: 'layout-2 polaroid' });
+      if (isLandscape(ps[0]) || isLandscape(ps[1])) return Object.assign(base, { key: '2s', cls: 'layout-2 stack' });
+      return Object.assign(base, { key: '2', cls: 'layout-2' });
     }
     if (n === 3) {
       // ids = [p0, p1, p2] 순서 그대로 — 비율에 따라 큰 칸의 자리만 고른다
-      if (isPortrait(ps[0])) {
-        return Object.assign(base, { key: '3', cls: 'layout-3', printCls: 'p3', mainId: ids[0], highlight: hasHi });
-      }
-      if (isPortrait(ps[2])) {
-        return Object.assign(base, { key: '3r', cls: 'layout-3 rev', printCls: 'p3 rev', mainId: ids[2], highlight: hasHi });
-      }
-      if (isLandscape(ps[0])) {
-        return Object.assign(base, { key: '3w', cls: 'layout-3 alt', printCls: 'p3 alt', mainId: ids[0], highlight: hasHi });
-      }
-      if (isLandscape(ps[2])) {
-        return Object.assign(base, { key: '3b', cls: 'layout-3 btm', printCls: 'p3 btm', mainId: ids[2], highlight: hasHi });
-      }
-      return Object.assign(base, { key: '3', cls: 'layout-3', printCls: 'p3', mainId: ids[0], highlight: hasHi });
+      if (isPortrait(ps[0])) return Object.assign(base, { key: '3', cls: 'layout-3' });
+      if (isPortrait(ps[2])) return Object.assign(base, { key: '3r', cls: 'layout-3 rev' });
+      if (isLandscape(ps[0])) return Object.assign(base, { key: '3w', cls: 'layout-3 alt' });
+      if (isLandscape(ps[2])) return Object.assign(base, { key: '3b', cls: 'layout-3 btm' });
+      return Object.assign(base, { key: '3', cls: 'layout-3' });
     }
     // n === 4 — 기본 2×2, 첫 사진이 가로이고 (직전 4장 페이지가 layout-4 였거나 하이라이트 포함) 이면 와이드 feat
     const prev4 = memo && memo.last4 ? memo.last4 : null;
     const feat = isLandscape(ps[0]) && (prev4 === 'layout-4' || hasHi);
     const cls = feat ? 'layout-4 feat' : 'layout-4';
     if (memo) memo.last4 = cls;
-    return Object.assign(base, {
-      key: feat ? '4f' : '4', cls: cls, printCls: feat ? 'p4 feat' : 'p4', highlight: hasHi, feat: feat
-    });
+    return Object.assign(base, { key: feat ? '4f' : '4', cls: cls });
   }
 
   /** 하이라이트(단독 풀샷)를 경계로 세그먼트를 나눠 페이지를 만든다 — 모든 페이지가 rest 의 연속 구간 · 순서 불변 */
@@ -155,7 +139,7 @@
    * @param pids 그 날 유지(빼지 않은) 사진 id — 시간순. 첫 번째가 오프너 대표 사진
    * @param photos state.photos (Map id → photo)
    * @param prevSize 직전 날 마지막 페이지의 장수 (날이 바뀔 때도 같은 장수 연속 금지)
-   * @returns [{ ids, size, key, cls, printCls, hiIds, solo?, highlight?, polaroid?, contain?, mainId? }]  (0~n개, 첫 페이지가 day-gallery)
+   * @returns [{ ids, size, key, cls, hiIds, highlight }]  (0~n개, 첫 페이지가 day-gallery)
    */
   function dayPages(day, pids, photos, prevSize) {
     const rest = (pids || []).slice(1);

@@ -1,6 +1,6 @@
 /* ==========================================================================
-   Voyage · 세로형 PDF 직접 생성 (v21 · v22) — 순수 JS · 외부 의존성 없음 · 서버 없음 · PWA 에서도 작동
-   window.print() 를 쓰지 않고, 웹 매거진과 100% 같은 state.views 화면을 한 쪽씩 그대로 그린다.
+   Voyage · 세로형 PDF 직접 생성 — 순수 JS · 외부 의존성 없음 · 서버 없음 · PWA 에서도 작동
+   window.print() 를 쓰지 않고, 웹 매거진과 같은 state.views 화면을 한 쪽씩 그대로 그린다.
    · 1화면 페이지 = 1 PDF 페이지 (표지 · 목차/동선 · 날 오프너 · 날 갤러리 · CONTINUED … · FIN)
      → 앱 하단 카운터의 `01 / N ~ N / N` 과 쪽수·사진 배치·번호·순서·캡션이 그대로 일치한다.
    · 모바일 세로 비율 390×844pt (캔버스 780×1688px @2x) — 여백·빈 쪽·URL 푸터 0
@@ -27,7 +27,7 @@
   var SERIF = '"Cormorant Garamond", "Gowun Batang", "AppleMyungjo", "Nanum Myeongjo", "Noto Serif CJK KR", Georgia, serif';
   var SANS = '"Inter", "Helvetica Neue", "Apple SD Gothic Neo", "Noto Sans CJK KR", "Noto Sans KR", "Malgun Gothic", Arial, sans-serif';
 
-  function pad2(n) { return String(n).padStart(2, '0'); }
+  var u = V.u, pad2 = u.pad2;
   function fontStr(weight, style, size, serif) {
     return (style ? style + ' ' : '') + (weight || 400) + ' ' + size + 'px ' + (serif ? SERIF : SANS);
   }
@@ -138,7 +138,6 @@
     });
     return lines.length * lh;
   }
-  function linesHeight(lines, o) { var size = o.size || 12, lh = (o.lineH || 1.4) * size; return lines.length * lh; }
 
   /* ------------------------------------------------------------------------
      2. 도형 · 사진 · 종이 배경
@@ -373,6 +372,18 @@
     pts.forEach(function (p) { var m = merc(p.lat, p.lng, z); if (m.x < minX) minX = m.x; if (m.x > maxX) maxX = m.x; if (m.y < minY) minY = m.y; if (m.y > maxY) maxY = m.y; });
     return (maxX - minX) * TILE <= w - pad * 2 && (maxY - minY) * TILE <= h - pad * 2;
   }
+  /** 지도 영역에 모든 점이 들어가는 가장 큰 줌 (2~16) */
+  function fitZoom(pts, w, h, pad) {
+    if (pts.length <= 1) return 14;
+    for (var zz = 16; zz >= 2; zz -= 1) { if (fitAt(pts, zz, w, h, pad)) return zz; }
+    return 2;
+  }
+  /** 점들의 화면 중심(px) — 지도 오리진 계산용 */
+  function mercCenter(pts, z) {
+    var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    pts.forEach(function (p) { var m = merc(p.lat, p.lng, z); if (m.x < minX) minX = m.x; if (m.x > maxX) maxX = m.x; if (m.y < minY) minY = m.y; if (m.y > maxY) maxY = m.y; });
+    return { x: ((minX + maxX) / 2) * TILE, y: ((minY + maxY) / 2) * TILE };
+  }
   function loadTile(z, x, y, n, tiles) {
     if (y < 0 || y >= n) return Promise.resolve(null);
     x = ((x % n) + n) % n;
@@ -392,17 +403,10 @@
   }
   async function drawTiles(ctx, x, y, w, h, pts, tiles) {
     if (tiles.dead) return null;
-    var pad = 30, z = 14;
-    if (pts.length > 1) {
-      z = 2;
-      for (var zz = 16; zz >= 2; zz -= 1) { if (fitAt(pts, zz, w, h, pad)) { z = zz; break; } }
-    }
+    var z = fitZoom(pts, w, h, 30);
     var n = Math.pow(2, z);
-    var ps = pts.map(function (p) { return merc(p.lat, p.lng, z); });
-    var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-    ps.forEach(function (m) { if (m.x < minX) minX = m.x; if (m.x > maxX) maxX = m.x; if (m.y < minY) minY = m.y; if (m.y > maxY) maxY = m.y; });
-    var cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
-    var originX = cx * TILE - w / 2, originY = cy * TILE - h / 2;
+    var c = mercCenter(pts, z);
+    var originX = c.x - w / 2, originY = c.y - h / 2;
     var tx0 = Math.floor(originX / TILE), tx1 = Math.floor((originX + w - 0.01) / TILE);
     var ty0 = Math.floor(originY / TILE), ty1 = Math.floor((originY + h - 0.01) / TILE);
     var coords = [];
@@ -519,13 +523,9 @@
     if (!proj) {
       drawSketchBg(ctx, x, y, w, h);
       // 스케치 폴백에서도 좌표를 같은 비율로 펼쳐 점선 동선을 그린다
-      var pad = 30, z = 14;
-      if (pts.length > 1) { z = 2; for (var zz = 16; zz >= 2; zz -= 1) { if (fitAt(pts, zz, w, h, pad)) { z = zz; break; } } }
-      var ps = pts.map(function (p) { return merc(p.lat, p.lng, z); });
-      var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-      ps.forEach(function (m) { if (m.x < minX) minX = m.x; if (m.x > maxX) maxX = m.x; if (m.y < minY) minY = m.y; if (m.y > maxY) maxY = m.y; });
-      var cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
-      proj = { z: z, originX: cx * TILE - w / 2, originY: cy * TILE - h / 2, tiles: false };
+      var z = fitZoom(pts, w, h, 30);
+      var c = mercCenter(pts, z);
+      proj = { z: z, originX: c.x - w / 2, originY: c.y - h / 2, tiles: false };
     }
     drawRouteOverlay(ctx, x, y, w, h, pts, proj);
     ctx.restore();
@@ -539,30 +539,8 @@
     return ((day && day.photos) || []).filter(function (id) { var p = photos.get(id); return !!p && !p.removed; });
   }
   function displayPeriod(trip) {
-    var u = V.u;
     if (trip.periodAuto) return u.computePeriod(trip.days || []);
     return trip.period || '';
-  }
-  function seasonKicker(trip) {
-    var days = trip.days || [];
-    if (!days.length) return 'TRAVEL JOURNAL';
-    var d = V.u.parseDateStr(days[0].date), m = d.getMonth() + 1;
-    var season = (m >= 3 && m <= 5) ? 'SPRING' : (m >= 6 && m <= 8) ? 'SUMMER' : (m >= 9 && m <= 11) ? 'AUTUMN' : 'WINTER';
-    return season + ' ' + d.getFullYear() + ' · VOL. 01';
-  }
-  function statsOf(trip, photos, keptPids) {
-    var kept = [];
-    (trip.days || []).forEach(function (d) {
-      keptPids(d).forEach(function (id) { var p = photos.get(id); if (p) kept.push(p); });
-    });
-    var places = {};
-    var n = 0, gps = 0;
-    kept.forEach(function (p) {
-      var pl = String(p.place || '').trim();
-      if (pl && !places[pl]) { places[pl] = 1; n += 1; }
-      if (p.lat != null && p.lng != null) gps += 1;
-    });
-    return { days: (trip.days || []).filter(function (d) { return keptPids(d).length > 0; }).length, photos: kept.length, places: n || gps };
   }
   function makeEnv(state) {
     var trip = state.trip, photos = state.photos;
@@ -588,7 +566,7 @@
         if (p && p.lat != null && p.lng != null && isFinite(p.lat) && isFinite(p.lng)) gps.push(p);
       });
     });
-    return { trip: trip, photos: photos, views: views, pages: pages, no: no, openerPage: openerPage, gps: gps, keptPids: keptPids, stats: statsOf(trip, photos, keptPids) };
+    return { trip: trip, photos: photos, views: views, pages: pages, no: no, openerPage: openerPage, gps: gps, keptPids: keptPids, stats: V.tripStats(trip) };
   }
   function neededIds(pg, env) {
     var v = pg.view;
@@ -661,7 +639,7 @@
     });
 
     // 꼭대기 kicker
-    var kicker = trip.kicker || seasonKicker(trip);
+    var kicker = trip.kicker || V.seasonKicker(trip.days || []);
     paintText(ctx, kicker, padL, padT + 8, { weight: 600, size: 8.5, serif: false, color: col, alpha: 0.86, track: 8.5 * 0.24 });
 
     // 가운데 아래 — eyebrow · 제목 · 부제
@@ -703,7 +681,7 @@
       var introLines = wrapLines(ctx, trip.intro, Math.min(W, 13 * 0.5 * 42 + 60), { weight: 400, size: 13, serif: false });
       y += drawLines(ctx, introLines, x0, y, { weight: 400, size: 13, serif: false, color: INK_SOFT, lineH: 1.62 }) + 12;
     }
-    // v23 — 포함된 사진이 0장인 빈 날짜는 목차에서 감춘다 (원래 날짜 index di 는 openerPage 키로 유지)
+    // 포함된 사진이 0장인 빈 날짜는 목차에서 감춘다 (원래 날짜 index di 는 openerPage 키로 유지)
     var days = (trip.days || []).map(function (d, di) { return { d: d, di: di }; }).filter(function (x) { return keptPidsOf(x.d, env.photos).length > 0; });
     var hasGps = env.gps.length > 0;
 
@@ -874,7 +852,7 @@
       };
     }).filter(function (r) { return r.items.length; });
 
-    // v22: layout-2 stack — 두 칸을 같은 높이로 나누면 반대쪽 사진이 크게 잘리므로, 사진마다 실제 비율(ar = w/h)대로 높이를 가변 배분한다.
+    // layout-2 stack — 두 칸을 같은 높이로 나누면 반대쪽 사진이 크게 잘리므로, 사진마다 실제 비율(ar = w/h)대로 높이를 가변 배분한다.
     // 가로 사진은 가로형(전체 너비) · 세로 사진은 길쭉한 세로형. 세로 사진 높이는 화면의 42% 까지로 제한하고, 한도에 걸리면 칸을 좁혀 비율을 지킨다(가운데 정렬).
     var isStack = !!desc.stack, STACK_MAX_H = 0.42 * PH;
     if (isStack) {
@@ -991,7 +969,7 @@
     var footTop = drawFoot(ctx, 'VOYAGE JOURNAL', 'FIN', padL, padR, padB);
     var areaTop = 30, areaBottom = footTop - 10;
     var meta = (displayPeriod(trip) || '') + (trip.city ? ' · ' + trip.city : '');
-    var mid = PW / 2; // v22: FIN·가로선·제목·날짜·숫자·라벨 모두 이 중심선(PW/2)에 정렬
+    var mid = PW / 2; // FIN·가로선·제목·날짜·숫자·라벨 모두 이 중심선(PW/2)에 정렬
     var titleOpt = { weight: 500, style: 'italic', size: 18, serif: true, color: INK_SOFT, lineH: 1.25 };
     var tl = trip.title ? wrapLines(ctx, trip.title, PW - 80, titleOpt) : [];
     // 블록 높이 계산 (제목이 여러 줄이어도 가운데 정렬이 맞도록 줄 수만큼 높이를 센다)
@@ -1008,7 +986,7 @@
     y += hTitle;
     if (tl.length) {
       y += 12;
-      // v22: 여행 제목을 왼쪽(x=40) 정렬로 그려 크게 왼쪽으로 치우쳐 있던 것 → 줄마다 가운데 정렬
+      // 여행 제목도 줄마다 가운데 정렬
       y += drawLines(ctx, tl, mid, y, Object.assign({ align: 'center' }, titleOpt));
     }
     if (meta) {
@@ -1032,7 +1010,7 @@
     ctx.save(); ctx.strokeStyle = LINE; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(sx, y + 0.5); ctx.lineTo(sx + totalW, y + 0.5); ctx.stroke(); ctx.restore();
     y += 15;
     stats.forEach(function (s, i) {
-      // v22: 숫자·라벨을 각 칸의 가운데(cx)에 함께 정렬 — 예전엔 칸 왼쪽(sx)에 붙어 라벨 대비 왼쪽으로 치우쳤다
+      // 숫자·라벨을 각 칸의 가운데(cx)에 함께 정렬
       var cx = sx + widths[i] / 2;
       paintText(ctx, String(s.n), cx, y + 26 * 0.82, Object.assign({ align: 'center' }, nOpt));
       setFont(ctx, { weight: 600, size: 8, serif: false });
@@ -1110,7 +1088,7 @@
   /* ------------------------------------------------------------------------
      11. 사진 읽기 — 한 쪽씩 읽고 바로 놓아 준다
      ------------------------------------------------------------------------ */
-  /* v22: 사진 읽기 — iOS Safari 에서 연속 디코딩 중 createImageBitmap 이 실패하거나 빈/0px 비트맵을 무음으로 돌려주는 경우를 막는다
+  /* 사진 읽기 — iOS Safari 에서 연속 디코딩 중 createImageBitmap 이 실패하거나 빈/0px 비트맵을 무음으로 돌려주는 경우를 막는다
      1) createImageBitmap → 24×24 프로브로 실제 픽셀이 칠해지는지 확인(빈 비트맵이면 버리고) → new Image()(objectURL + decode()) 폴백
      2) 실패하면 잠깐 대기 후 1회 재시도
      3) blobs 저장소에서 못 읽으면 화면의 objectURL(V.photo.ensureUrl/src) · thumbUrl · url 폴백
@@ -1139,11 +1117,6 @@
       img.onerror = function () { fin(null); };
       try { img.src = url; } catch (e) { fin(null); }
     });
-  }
-  async function decodeUrl(url, cors) {
-    var r = await imageFromUrl(url, cors);
-    if (!r) return null;
-    return r;
   }
   async function decodeBlob(blob) {
     if (!blob || !blob.size) return null;
@@ -1194,11 +1167,11 @@
         else if (V.photo.src) ou = V.photo.src(p);
       } catch (e) {}
       if (ou && ou !== V.photo.PLACEHOLDER && ou.indexOf('data:image/svg') !== 0) {
-        var ro = await decodeUrl(ou, false);
+        var ro = await imageFromUrl(ou, false);
         if (ro) return ro;
       }
-      if (p.thumbUrl) { var rt = await decodeUrl(p.thumbUrl, false); if (rt) return rt; }
-      if (p.url) { var rl = await decodeUrl(p.url, false); if (rl) return rl; }
+      if (p.thumbUrl) { var rt = await imageFromUrl(p.thumbUrl, false); if (rt) return rt; }
+      if (p.url) { var rl = await imageFromUrl(p.url, false); if (rl) return rl; }
       return null;
     }
     // 2) 구글 포토 — Worker /thumb(900) → 직통
@@ -1213,12 +1186,12 @@
         }
       }
       var direct = p.url || (p.gp ? String(p.gp) + '=w1600' : '');
-      if (direct) { var dr = await decodeUrl(direct, true); if (dr) return dr; }
-      if (p.thumbUrl) { var tr = await decodeUrl(p.thumbUrl, true); if (tr) return tr; }
+      if (direct) { var dr = await imageFromUrl(direct, true); if (dr) return dr; }
+      if (p.thumbUrl) { var tr = await imageFromUrl(p.thumbUrl, true); if (tr) return tr; }
       return null;
     }
-    if (p.url) return await decodeUrl(p.url, false);
-    if (p.thumbUrl) return await decodeUrl(p.thumbUrl, false);
+    if (p.url) return await imageFromUrl(p.url, false);
+    if (p.thumbUrl) return await imageFromUrl(p.thumbUrl, false);
     return null;
   }
   async function loadPhoto(p) {
@@ -1362,7 +1335,7 @@
     setTimeout(function () { try { URL.revokeObjectURL(url); } catch (e) {} }, 60000);
   }
   function shareFile(file) {
-    // v22: title·text 를 함께 넘기면 iOS 공유 시트가 제목을 '텍스트.txt' 파일로 같이 저장한다 → files 만 넘긴다
+    // title·text 를 함께 넘기면 iOS 공유 시트가 제목을 '텍스트.txt' 파일로 같이 저장한다 → files 만 넘긴다
     return navigator.share({ files: [file] }).then(function () {
       try { V.toast('PDF를 공유했어요'); } catch (e) {}
       return 'shared';

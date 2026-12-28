@@ -1,6 +1,6 @@
 /* ==========================================================================
-   Voyage · AI 저널 정리 (Gemini) — v24: 항목 체크박스(opts) · ✨ AI로 정리 단일 버튼
-   - organize (✨ AI로 정리) 하나: opts 에서 고른 항목만 40장 배치로 요청·반영한다.
+   Voyage · AI 저널 정리 (Gemini) — ✨ AI로 정리 단일 버튼
+   - opts 에서 고른 항목만 40장 배치로 요청·반영한다.
      dedup 중복·연속촬영 컷 제외(빼기·살리기까지 포함 전체를 새로 분류) · captions 사진별 캡션 ·
      copy 여행 제목·부제·표지·도시(intro·coverPlace)·날짜 제목/노트 · places 장소 다듬기 ·
      layout 하루별 highlights(단독 1장 풀샷) · groups(2·3·4장 묶음) 추천.
@@ -23,7 +23,7 @@
   const RETRY_DELAYS = [1200, 2500];
   const API = 'https://generativelanguage.googleapis.com/v1beta/models/';
 
-  /* v24 — ✨ AI로 정리 항목 선택 (체크박스 5개 · 기본 모두 켜짐)
+  /* ✨ AI로 정리 항목 선택 (체크박스 5개 · 기본 모두 켜짐)
      dedup    중복 제외 (빼기·살리기까지 포함해 전체를 새로 분류)
      captions 사진별 캡션 · copy 여행 제목·부제·표지·도시·소개글·날짜 제목/노트 · places GPS 장소 다듬기 · layout 하이라이트·묶음 추천 */
   const OPT_KEYS = ['dedup', 'captions', 'copy', 'places', 'layout'];
@@ -92,7 +92,7 @@
     return { code: code, status: s, detail: String(text || '').slice(0, 200) };
   }
   function retryable(err) { const c = err && err.code; return c === 'busy' || c === 'rate' || c === 'network'; }
-  function wait(ms) { return new Promise(function (resolve) { window.setTimeout(resolve, ms); }); }
+  const wait = u.wait;
 
   function once(model, content, opts) {
     const cfg = config();
@@ -164,15 +164,18 @@
   /* ======================================================================
      응답 정규화 — ID: 접두사·대소문자·배열/객체 변형을 모두 흡수
      ====================================================================== */
+  const RE_QUOTE = /^[\s"'`“”‘’]+|[\s"'`“”‘’]+$/g;
+  function unquote(s) { return s.replace(RE_QUOTE, ''); }
+  /** 객체에서 앞에서부터 처음 있는(not null) 값을 꺼낸다 */
+  function firstVal(v, keys) {
+    for (let i = 0; i < keys.length; i += 1) { if (v[keys[i]] != null) return v[keys[i]]; }
+    return undefined;
+  }
   function idRaw(v) {
-    if (v && typeof v === 'object') {
-      v = v.id != null ? v.id : (v.photoId != null ? v.photoId : (v.photo_id != null ? v.photo_id : (v.photo != null ? v.photo : '')));
-    }
-    let s = String(v == null ? '' : v).trim();
-    s = s.replace(/^[\s"'`“”‘’]+|[\s"'`“”‘’]+$/g, '');
+    if (v && typeof v === 'object') v = firstVal(v, ['id', 'photoId', 'photo_id', 'photo']);
+    let s = unquote(String(v == null ? '' : v).trim());
     for (let i = 0; i < 3; i += 1) {
-      const next = s.replace(/^(?:id|photo|photoId|photo_id)\s*[:=：]\s*/i, '').trim()
-        .replace(/^[\s"'`“”‘’]+|[\s"'`“”‘’]+$/g, '');
+      const next = unquote(s.replace(/^(?:id|photo|photoId|photo_id)\s*[:=：]\s*/i, '').trim());
       if (next === s) break;
       s = next;
     }
@@ -180,14 +183,10 @@
   }
   function idKey(v) { return idRaw(v).toLowerCase(); }
   function cleanText(v) {
-    if (v && typeof v === 'object') {
-      v = v.text != null ? v.text : (v.title != null ? v.title : (v.subtitle != null ? v.subtitle : (v.caption != null ? v.caption : (v.value != null ? v.value : ''))));
-    }
-    let s = String(v == null ? '' : v).trim();
-    s = s.replace(/^[\s"'`“”‘’]+|[\s"'`“”‘’]+$/g, '');
+    if (v && typeof v === 'object') v = firstVal(v, ['text', 'title', 'subtitle', 'caption', 'value']);
+    let s = unquote(String(v == null ? '' : v).trim());
     s = s.replace(/^(?:title|subtitle|caption|text|dayTitle|day_title|dayNote|day_note|note|coverPlace|cover_place|coverplace|intro|tripIntro|trip_intro)\s*[:：]\s*/i, '').trim();
-    s = s.replace(/^[\s"'`“”‘’]+|[\s"'`“”‘’]+$/g, '');
-    return s;
+    return unquote(s);
   }
   /** 키 이름 비교용 — 대소문자·밑줄·공백·하이픈을 무시한다 (coverPlace = cover_place = Cover Place = coverplace) */
   function normKey(k) { return String(k == null ? '' : k).toLowerCase().replace(/[\s_\-]+/g, ''); }
@@ -293,12 +292,9 @@
       }
       if (Array.isArray(v)) { v.forEach(push); return; }
       if (typeof v === 'object') {
-        const hasId = v.id != null || v.photoId != null || v.photo_id != null || v.photo != null;
-        if (hasId) {
+        if (firstVal(v, ['id', 'photoId', 'photo_id', 'photo']) != null) {
           const id = idRaw(v);
-          let ofRaw = v.of != null ? v.of : (v.keep != null ? v.keep : (v.keepId != null ? v.keepId : (v.keep_id != null ? v.keep_id :
-            (v.rep != null ? v.rep : (v.representative != null ? v.representative : (v.ofId != null ? v.ofId : (v.of_id != null ? v.of_id :
-            (v.best != null ? v.best : (v.original != null ? v.original : v.keepPhoto)))))))));
+          const ofRaw = firstVal(v, ['of', 'keep', 'keepId', 'keep_id', 'rep', 'representative', 'ofId', 'of_id', 'best', 'original', 'keepPhoto']);
           let of = ofRaw != null ? idRaw(ofRaw) : null;
           if (of && of.toLowerCase() === String(id).toLowerCase()) of = null;
           out.push({ id: id, of: of || null });
@@ -584,17 +580,23 @@
     if (total >= 3 && dupCount >= total - 1) return true;
     return dupCount / total >= 0.85;
   }
+  /** 체크포인트 acc 기본 필드 보장 */
+  function ensureAcc(acc) {
+    const a = acc || {};
+    if (!a.dayTitles || typeof a.dayTitles !== 'object') a.dayTitles = {};
+    if (!a.dayNotes || typeof a.dayNotes !== 'object') a.dayNotes = {};
+    if (!Array.isArray(a.duplicates)) a.duplicates = [];
+    if (!a.dupOf || typeof a.dupOf !== 'object' || Array.isArray(a.dupOf)) a.dupOf = {};
+    if (!a.places || typeof a.places !== 'object') a.places = {};
+    if (!a.captions || typeof a.captions !== 'object') a.captions = {};
+    if (!a.highlights || typeof a.highlights !== 'object') a.highlights = {};
+    if (!a.groups || typeof a.groups !== 'object') a.groups = {};
+    return a;
+  }
   /** 배치 응답 합치기 — opts 에서 고른 항목만 반영한다 (체크 해제한 항목은 응답에 있어도 무시) */
   function mergeBatch(acc, res, list, trip, rawOpts) {
     const o = normOpts(rawOpts);
-    if (!acc.places || typeof acc.places !== 'object') acc.places = {};
-    if (!acc.captions) acc.captions = {};
-    if (!acc.dayTitles) acc.dayTitles = {};
-    if (!acc.dayNotes) acc.dayNotes = {};
-    if (!Array.isArray(acc.duplicates)) acc.duplicates = [];
-    if (!acc.highlights || typeof acc.highlights !== 'object') acc.highlights = {};
-    if (!acc.groups || typeof acc.groups !== 'object') acc.groups = {};
-    if (!acc.dupOf || typeof acc.dupOf !== 'object' || Array.isArray(acc.dupOf)) acc.dupOf = {};
+    ensureAcc(acc);
     const byKey = new Map(list.map(function (p) { return [idKey(p.id), p]; }));
     // 1) 중복 — {"id","of"} 의 of 도 함께 저장한다 (문자열 배열 응답도 호환). 과잉 응답 안전장치 유지
     if (o.dedup) {
@@ -877,7 +879,7 @@
     }
   }
 
-  /** AI 결과를 여행에 반영한다 — opts 에서 고른 항목만 반영한다 (v24).
+  /** AI 결과를 여행에 반영한다 — opts 에서 고른 항목만 반영한다.
       - dedup: 빼기·살리기까지 포함한 모든 사진을 이번 AI 응답의 duplicates 결과로 처음부터 다시 분류한다
         (p.manual = null · p.removed = 'ai' | null · p.dupOf 새로 연결 · 과잉 중복 안전장치 absurdDupCount 유지).
         꺼져 있으면 p.manual·p.removed·p.dupOf 를 전혀 건드리지 않는다.
@@ -1075,7 +1077,7 @@
     job.totalBatches = batches.length;
     const totalPhotos = ids.length;
     const acc = job.acc;
-    const jobOpts = normOpts(job.opts);   // v24 — 이 작업이 처리할 항목 (체크포인트에 함께 저장)
+    const jobOpts = normOpts(job.opts);   // 이 작업이 처리할 항목 (체크포인트에 함께 저장)
 
     for (let bi = job.doneBatches || 0; bi < batches.length; bi += 1) {
       const list = batches[bi].map(function (id) { return state.photos.get(id); }).filter(Boolean);
@@ -1181,19 +1183,12 @@
         trip.aiJob = job;
         await V.saveNow();
       } else {
-        job.mode = 'organize';   // 예전(v16 이하) 체크포인트의 'dedup' → 'organize'
+        job.mode = 'organize';   // 예전 체크포인트의 'dedup' → 'organize'
       }
       job.opts = normOpts(job.opts);   // 예전 체크포인트(opts 없음)는 모두 체크된 상태로 본다
       if (!job.acc || typeof job.acc !== 'object') job.acc = newAcc();
+      ensureAcc(job.acc);
       if (!Array.isArray(job.photoIds) || !job.photoIds.length) job.photoIds = organizeTargets(photos, job.opts).map(function (p) { return p.id; });
-      if (!job.acc.captions) job.acc.captions = {};
-      if (!job.acc.dayTitles) job.acc.dayTitles = {};
-      if (!job.acc.dayNotes) job.acc.dayNotes = {};
-      if (!Array.isArray(job.acc.duplicates)) job.acc.duplicates = [];
-      if (!job.acc.dupOf || typeof job.acc.dupOf !== 'object' || Array.isArray(job.acc.dupOf)) job.acc.dupOf = {};
-      if (!job.acc.places || typeof job.acc.places !== 'object') job.acc.places = {};
-      if (!job.acc.highlights || typeof job.acc.highlights !== 'object') job.acc.highlights = {};
-      if (!job.acc.groups || typeof job.acc.groups !== 'object') job.acc.groups = {};
       await u.nextFrame();
       ai = await executeJob(trip, job);
     } catch (e) {
@@ -1265,7 +1260,7 @@
     return { done: done, total: total, donePhotos: donePhotos, totalPhotos: totalPhotos, resumable: done < total || done > 0, mode: 'organize' };
   }
 
-  /** v18 이하 💬 캡션 채우기 체크포인트 정리 — 버튼이 없어졌으니 지금까지 쌓인 캡션·빈 글을 비어 있는 칸에만 반영하고 job 을 지운다.
+  /** 💬 캡션 채우기 체크포인트 정리 — 버튼이 없어졌으니 지금까지 쌓인 캡션·빈 글을 비어 있는 칸에만 반영하고 job 을 지운다.
       직접 고친 글(captionEdited·placeEdited·cityEdited·introEdited)과 이미 채워진 글은 건드리지 않는다 */
   function migrateLegacyJob(trip, photos) {
     const job = trip && trip.aiJob;

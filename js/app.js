@@ -77,7 +77,6 @@
   const libList = $('#libList');
   const dropOverlay = $('#dropOverlay'), busy = $('#busy'), busyText = $('#busyText'), busyBar = $('#busyBar'), toastEl = $('#toast');
   const fileInput = $('#fileInput'), jsonInput = $('#jsonInput');
-  const printRoot = $('#printRoot');
   const mgEls = {
     summary: $('#mgSummary'), keepN: $('#mgKeepN'), outN: $('#mgOutN'), body: $('#mgBody'),
     note: $('#aiNote'), hint: $('#aiHint'), state: $('#aiState'),
@@ -100,10 +99,10 @@
     trips: [], trip: null, photos: new Map(), views: [], photoNo: new Map(), photoNav: new Map(),
     view: 0, side: 0, mode: 'mobile', map: null, mapEl: null, markerLayer: null,
     uploadMode: 'append', mgTab: 'keep',
-    aiOpts: { dedup: true, captions: true, copy: true, places: true, layout: true }   // v24 — AI로 정리 체크박스 선택 (기본 모두 켬)
+    aiOpts: { dedup: true, captions: true, copy: true, places: true, layout: true }   // AI로 정리 체크박스 선택 (기본 모두 켬)
   };
   const dirtyPhotos = new Set();
-  let saveTimer = null, sheetPhotoId = null, libUrls = [];
+  let saveTimer = null, sheetPhotoId = null;
   let dupSheetPid = null;
   let aiNoteText = '', aiNoteError = false;
 
@@ -141,7 +140,6 @@
       ids.forEach(function (id) { dirtyPhotos.delete(id); });
       const ix = state.trips.findIndex(function (t) { return t.id === copy.id; });
       if (ix >= 0) state.trips[ix] = copy; else state.trips.push(copy);
-      schedulePrintBuild();
       return { ok: true };
     } catch (e) { console.warn('[save] failed', e); return { ok: false, error: e }; }
   }
@@ -162,7 +160,7 @@
   function keptPids(day) {
     return (day.photos || []).filter(function (id) { return isKeptPhoto(state.photos.get(id)); });
   }
-  /** v23 — 포함된 사진이 0장인 빈 날짜(모두 빼기된 날) — 목차·DAY 페이지·통계에서 감춘다 */
+  /** 포함된 사진이 0장인 빈 날짜(모두 빼기된 날) — 목차·DAY 페이지·통계에서 감춘다 */
   function dayIsEmpty(day) { return keptPids(day).length === 0; }
   /** 화면에 보이는 날짜들(포함 사진이 있는 날) */
   function visibleDays(trip) { return ((trip && trip.days) || []).filter(function (d) { return !dayIsEmpty(d); }); }
@@ -192,21 +190,20 @@
     });
   }
 
-  /** 예전(v9 이하) 여행 데이터 호환 — cur·lock·an 같은 옛 선별 상태를 v10 의 removed/manual 로 옮기고 지운다,
-      v14 이하에서 이미 AI 중복 분류를 마친 여행(ai.at 있음)은 v15 의 1회성 분류를 이미 마친 것으로 표시한다 */
+  /** 예전 여행 데이터 호환 — cur·lock·an 같은 옛 선별 상태를 removed/manual 로 옮기고 지운다.
+      이미 AI 중복 분류를 마친 예전 여행(ai.at 있음 · opts 없음)은 dedupDone 으로 표시한다. */
   function normalizeLegacy(trip, photos) {
     let changed = false;
     if (trip.curation) { delete trip.curation; changed = true; }
     if (trip.aiJob && (!trip.aiJob.acc || !Array.isArray(trip.aiJob.photoIds))) { delete trip.aiJob; changed = true; }
     if (trip.aiJob && trip.aiJob.mode === 'dedup') { trip.aiJob.mode = 'organize'; changed = true; }
-    // v18 이하의 💬 캡션 채우기 체크포인트는 버튼이 없어졌다 — 쌓인 캡션·빈 글을 지금 빈 자리에만 반영하고 정리한다
+    // 💬 캡션 채우기 체크포인트는 버튼이 없어졌다 — 쌓인 캡션·빈 글을 지금 빈 자리에만 반영하고 정리한다
     if (trip.aiJob && trip.aiJob.mode === 'captions') {
       if (V.ai && V.ai.migrateLegacyJob) V.ai.migrateLegacyJob(trip, photos);
       else trip.aiJob = null;
       changed = true;
     }
-    // v14 이하에서 이미 AI 중복 분류를 마친 여행(ai.at 있음)은 v15 의 1회성 분류를 이미 마친 것으로 표시한다
-    // (v24 부터 opts 가 기록된 여행은 그대로 둔다 — 체크 해제 실행에서 dedupDone 을 거짓으로 바꾸지 않는다)
+    // opts 가 기록된 여행은 그대로 둔다 — 체크 해제 실행에서 dedupDone 을 거짓으로 바꾸지 않는다
     if (trip.ai && typeof trip.ai === 'object' && !trip.ai.dedupDone && trip.ai.at && !trip.ai.opts) { trip.ai.dedupDone = true; changed = true; }
     photos.forEach(function (p) {
       const legacy = p.cur !== undefined || p.lock !== undefined || p.lockSource !== undefined ||
@@ -251,7 +248,7 @@
     const legacyChanged = normalizeLegacy(trip, photos);
     state.trip = trip;
     state.photos = new Map(photos.map(function (p) { return [p.id, p]; }));
-    // 표지 도시 이름이 비어 있으면 GPS 장소 이름에서 임시값을 채운다 (v16 · 직접 적은 값은 그대로)
+    // 표지 도시 이름이 비어 있으면 GPS 장소 이름에서 임시값을 채운다 (직접 적은 값은 그대로)
     const cityFilled = fillCityFallback(trip);
     // 로컬 사진의 화면 표시용 objectURL 을 immutable blobs 저장소에서 새로 읽어 만든다
     if (V.photo && V.photo.hydrate) { try { await V.photo.hydrate(photos); } catch (e) { console.warn('[hydrate]', e); } }
@@ -260,7 +257,6 @@
     aiNoteText = ''; aiNoteError = false;
     try { localStorage.setItem('voyage:lastTrip', trip.id); } catch (e) {}
     await refreshTrips();
-    updateHeader();
     renderBook();
     if (legacyChanged || cityFilled) {
       if (legacyChanged) photos.forEach(function (p) { dirtyPhotos.add(p.id); });
@@ -270,17 +266,13 @@
     // GPS 가 있고 장소가 비어 있는 사진은 위치 이름을 조용히 채운다 (직접 적은 장소는 그대로)
     if (V.geo) V.geo.schedule(tripPhotos(trip));
   }
-  function updateHeader() {
-    if (!state.trip) return;
-    btnManage.title = '사진 관리 · 빼기 · 표지 · 사진 추가';
-  }
 
   /* ------------------------------------------------------------------------
      4. Views model · 매거진 템플릿
      ------------------------------------------------------------------------ */
-  /** 하루별 페이지 목록 (v19 매거진 레이아웃 엔진) — 화면(buildViews)과 인쇄(buildPrint)가 같은 계산을 쓴다.
-      오프너 대표 사진(첫 번째)을 뺀 나머지를 1·2·3·4장 페이지로 나누고, AI layoutPlan 의 highlights(단독 풀샷)·
-      groups(같이 놓을 묶음)를 활용한다. 빼기된 사진·없는 id 는 엔진이 조용히 건너뛴다. */
+  /** 하루별 페이지 목록 (매거진 레이아웃 엔진) — 화면(buildViews)과 PDF(pdf.js)가 같은 계산을 쓴다.
+      오프너 대표 사진(첫 번째)을 뺀 나머지를 1·2·3·4장 페이지로 나누고, AI layoutPlan 의 highlights(단독 풀샷)를 활용한다.
+      빼기된 사진·없는 id 는 엔진이 조용히 건너뛴다. */
   function computeDayLayouts(trip) {
     const out = [];
     let prev = 0;
@@ -299,7 +291,7 @@
     const views = [{ kind: 'cover', pages: ['cover'] }, { kind: 'overview', pages: ['overview'] }];
     const layouts = computeDayLayouts(trip);
     trip.days.forEach(function (day, di) {
-      if (dayIsEmpty(day)) return;   // v23 — 사진이 0장인 빈 날짜는 DAY 오프너·페이지를 만들지 않는다 (목차에서도 빠진다)
+      if (dayIsEmpty(day)) return;   // 사진이 0장인 빈 날짜는 DAY 오프너·페이지를 만들지 않는다 (목차에서도 빠진다)
       const lay = layouts[di];
       const first = lay.pages[0] || null;
       views.push({
@@ -435,7 +427,6 @@
     if (!fillCityFallback(state.trip)) return false;
     const el = book.querySelector('[data-edit="trip.city"]');
     if (el) el.textContent = state.trip.city;
-    schedulePrintBuild();
     saveNow();
     return true;
   }
@@ -489,7 +480,7 @@
 
   function galleryCardHTML(p, polaroid, hi) {
     const no = state.photoNo.get(p.id) || 1;
-    // v22 — stack 2장에서 사진마다 실제 비율(--ar = w/h)을 지켜 높이를 가변 배분한다 (가로는 가로형 · 세로는 세로형)
+    // stack 2장에서 사진마다 실제 비율(--ar = w/h)을 지켜 높이를 가변 배분한다 (가로는 가로형 · 세로는 세로형)
     const ar = (p && p.w && p.h && p.h > 0) ? Math.round((p.w / p.h) * 10000) / 10000 : 0;
     return '<div class="ph-card' + (polaroid ? ' polaroid' : '') + (hi ? ' hi' : '') + '"' + (ar ? ' style="--ar: ' + ar + '"' : '') + '>' +
       '<figure class="photo" data-photo-id="' + p.id + '" data-action="photo" title="탭해서 크게 보고 편집">' +
@@ -515,7 +506,7 @@
         '<div class="opener-kicker"><span class="day-pill">DAY ' + pad2(view.day + 1) + '</span><span class="opener-date">' + u.dateEditorial(day.date) + '</span>' + (view.heroPick ? pick : '') + '</div>' +
         '<h2 class="opener-title" contenteditable="plaintext-only" spellcheck="false" data-edit="day.' + view.day + '.title" data-placeholder="이 날의 제목">' + esc(day.title) + '</h2>' +
       '</header>' +
-      /* v20 — EDITOR’S NOTE 는 그날 전체의 도입 요약 글이라 오프너(날짜 제목 바로 아래)에 둔다 */
+      /* EDITOR’S NOTE — 그날 전체의 도입 요약 글이라 오프너(날짜 제목 바로 아래)에 둔다 */
       '<div class="opener-note">' +
         '<div class="opener-note-head"><span class="gal-kicker">EDITOR’S NOTE</span><span class="gal-daymark">' + u.dateShort(day.date) + '</span></div>' +
         '<p class="gal-note" contenteditable="plaintext-only" spellcheck="false" data-edit="day.' + view.day + '.note" data-multiline="1" data-placeholder="오늘의 기억을 한 문단으로 남겨보세요">' + esc(day.note) + '</p>' +
@@ -529,7 +520,7 @@
       '<footer class="page-foot"><span>VOYAGE JOURNAL</span><span>DAY ' + pad2(view.day + 1) + ' — ' + u.dateShort(day.date) + '</span></footer>' +
     '</article>';
 
-    /* v20 — 갤러리 페이지는 사진에만 집중 (EDITOR’S NOTE 는 오프너로 이동)
+    /* 갤러리 페이지는 사진에만 집중 (EDITOR’S NOTE 는 오프너에)
        단, 갤러리 첫 페이지가 AI 하이라이트 단독 풀샷이면 그 페이지에만 EDITOR’S PICK 칩을 붙인다 */
     const gallery = '<article class="page right day-gallery" data-page="gallery" data-day="' + view.day + '">' +
       (view.pageHi ? '<div class="gal-pickbar"><span class="cont-pick">EDITOR’S PICK</span></div>' : '') +
@@ -605,9 +596,7 @@
     book.dataset.trip = state.trip.id;
     book.innerHTML = state.views.map(function (v, i) { return viewHTML(v, i); }).join('');
     if (V.photo && V.photo.checkDom) V.photo.checkDom(book);
-    updateHeader();
     applyNavigation(null);
-    schedulePrintBuild();
   }
 
   /* ------------------------------------------------------------------------
@@ -913,8 +902,8 @@
     return null;
   }
 
-  /* 같은 장소 일괄 적용 (v15) — 둘 다 GPS 가 있으면 이름과 무관하게 실제 거리 50m 안만 묶는다.
-     이름이 같아도 멀리 떨어진 곳은 남남 (예전에는 이름이 같으면 OR 로 묶여 250m 밖까지 바뀌었다).
+  /* 같은 장소 일괄 적용 — 둘 다 GPS 가 있으면 이름과 무관하게 실제 거리 50m 안만 묶는다.
+     이름이 같아도 멀리 떨어진 곳은 남남.
      어느 한쪽이라도 GPS 가 없으면 정확히 같은 장소 이름(앞뒤 공백·대소문자 무시)으로만 묶는다. */
   let psPlaceOrigin = '';
   const PLACE_NEAR_M = 50;
@@ -966,7 +955,6 @@
     psPlace.value = value;
     V.applyPlaceToDom(ids);
     await saveNow();
-    schedulePrintBuild();
     updatePlaceApply();
     toast(value ? ('같은 장소 ' + group.length + '장을 ‘' + value + '’(으)로 바꿨어요') : ('같은 장소 ' + group.length + '장의 장소를 비웠어요'));
   }
@@ -1030,8 +1018,8 @@
      - 검색(Nominatim /search) → 결과를 누르면 지도가 이동하고 핀이 꽂힌다
      - 지도를 탭하거나 핀을 끌어서 위치를 옮긴다
      - 핀 자리는 V.geo.reverse 로 위치 이름을 찾아 장소 칸에 미리 채운다 (중국→English · 中文, 그 밖→English · 한글)
-     - v23 — 핀을 옮기면 직접 적은 이름(touched)이어도 새 자리 이름을 조회해 '찾은 위치' 카드로 보여 주고 '이 이름으로 바꾸기' 한 탭으로 적용한다
-     - v23 — GPS 없는 사진이면 기본 지도(상하이)가 열린 이유를 상태줄에 분명히 적는다
+     - 핀을 옮기면 직접 적은 이름(touched)이어도 새 자리 이름을 조회해 '찾은 위치' 카드로 보여 주고 '이 이름으로 바꾸기' 한 탭으로 적용한다
+     - GPS 없는 사진이면 기본 지도(상하이)가 열린 이유를 상태줄에 분명히 적는다
      - 저장은 메타데이터만 (lat·lng·place·*Edited 플래그) — blobs 저장소는 절대 건드리지 않는다
      ------------------------------------------------------------------------ */
   const PIN_DEFAULT_VIEW = [31.23, 121.47]; // 지도·GPS 가 아무것도 없을 때의 기본 화면
@@ -1042,7 +1030,7 @@
     touched: false, foundPlace: '', geoSeq: 0, placeTimer: null, searchSeq: 0, results: []
   };
   function pinPhoto() { return pinState.photoId ? state.photos.get(pinState.photoId) : null; }
-  /* v23 — 핀 자리에서 찾은 이름(foundPlace)을 상태줄과 '찾은 위치' 카드에 보여 준다.
+  /* 핀 자리에서 찾은 이름(foundPlace)을 상태줄과 '찾은 위치' 카드에 보여 준다.
      직접 적은 이름(touched)은 입력칸에서 지키고, 찾은 이름은 한 탭으로 바꿔 적용할 수 있게 한다. */
   function setPinPlaceState(msg, note) {
     if (!pinEls.placeState) return;
@@ -1157,7 +1145,7 @@
       setPinPlaceState(opts.placeState || '', opts.placeNote);
       hidePinFound();
     } else {
-      // v23 — touched(직접 적은 이름)여도 핀을 옮기면 새 자리의 이름을 반드시 조회해 보여 준다
+      // touched(직접 적은 이름)여도 핀을 옮기면 새 자리의 이름을 반드시 조회해 보여 준다
       pinState.foundPlace = '';
       hidePinFound();
       if (!pinState.touched) pinEls.placeInput.value = '';
@@ -1322,7 +1310,7 @@
           setPin({ lat: Number(p.lat), lng: Number(p.lng) }, {});
         }
       } else if (!pinState.latlng) {
-        // v23 — GPS 없는 사진: 왜 이 지도(기본 화면 · 상하이 중심)가 열렸는지 분명히 알려 준다
+        // GPS 없는 사진: 왜 이 지도(기본 화면 · 상하이 중심)가 열렸는지 분명히 알려 준다
         setPinPlaceState(usedDefaultView
           ? 'GPS가 없어 기본 지도를 열었어요 — 장소를 검색하거나 지도를 눌러 주세요'
           : '이 날 사진들의 GPS 위치 주변으로 열었어요 — 지도를 눌러 이 사진의 위치를 찍어 주세요', true);
@@ -1468,7 +1456,7 @@
   }
 
   /* ------------------------------------------------------------------------
-     8. 여행 목록 · 보고 있는 여행 내보내기 / 여행 불러오기 (v21)
+     8. 여행 목록 · 보고 있는 여행 내보내기 / 여행 불러오기
      ------------------------------------------------------------------------ */
   /** 여행 목록에 보여 줄 진짜 장수 — 열려 있는 여행은 화면의 state.photos 로 바로 세고,
       다른 여행은 저장해 둔 trip.photoCount(있으면) 또는 그 여행의 photos 메타를 읽어 센다.
@@ -1534,7 +1522,6 @@
   }
   function closeLibrary() {
     librarySheet.hidden = true;
-    libUrls = [];
   }
   async function deleteTrip(id) {
     const photos = await db.byTrip(id);
@@ -1562,7 +1549,7 @@
       fr.readAsDataURL(blob);
     });
   }
-  /** data: URL → Blob (동기 · v21) — iOS Safari 에서 fetch(dataUrl) 이 메모리·실패 위험이 있어 atob 로 직접 푼다 */
+  /** data: URL → Blob (동기) — iOS Safari 에서 fetch(dataUrl) 이 메모리·실패 위험이 있어 atob 로 직접 푼다 */
   function dataUrlToBlob(dataUrl) {
     const s = String(dataUrl || '');
     const m = /^data:([^;,]*)(;base64)?,/.exec(s);
@@ -1595,7 +1582,7 @@
       };
       if (p.captionEdited) o.captionEdited = true;
       if (p.placeEdited) o.placeEdited = true;
-      // v21 — 중복 연결(dupOf · 불러올 때 새 id 로 재매핑) · 구글 포토 메타(gp) · 파일 정보 보존
+      // 중복 연결(dupOf · 불러올 때 새 id 로 재매핑) · 구글 포토 메타(gp) · 파일 정보 보존
       if (p.dupOf) o.dupOf = p.dupOf;
       if (p.gp) { o.gp = p.gp; o.thumbUrl = p.thumbUrl || ''; if (p.src) o.src = p.src; }
       if (p.fileName) o.fileName = p.fileName;
@@ -1616,7 +1603,7 @@
     setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
     toast('보고 있는 여행을 파일로 내보냈어요');
   }
-  /** 저장된 layoutPlan 안의 사진 id(highlights·groups)를 새 id 로 다시 매핑한다 (v21) */
+  /** 저장된 layoutPlan 안의 사진 id(highlights·groups)를 새 id 로 다시 매핑한다 */
   function remapLayoutPlan(plan, idMap) {
     if (!plan || typeof plan !== 'object') return null;
     const out = {};
@@ -1642,7 +1629,7 @@
       for (const p of srcPhotos) {
         if (!p || !p.id) continue;
         const nid = idMap.get(p.id);
-        // v21 — fetch(dataUrl) 대신 동기 dataUrlToBlob (iOS Safari 메모리/실패 방지)
+        // fetch(dataUrl) 대신 동기 dataUrlToBlob (iOS Safari 메모리/실패 방지)
         let blob = null;
         if (p.dataUrl) blob = dataUrlToBlob(p.dataUrl);
         if (blob && blob.size > 0) newBlobs.push({ id: nid, blob: blob });
@@ -1652,7 +1639,7 @@
           removed: p.removed || null, manual: p.manual || null, timeFromFile: p.timeFromFile || false,
           captionEdited: p.captionEdited === true, placeEdited: p.placeEdited === true
         };
-        // v21 — 중복 연결·구글 포토 메타·파일 정보 보존
+        // 중복 연결·구글 포토 메타·파일 정보 보존
         if (p.dupOf) np.dupOf = idMap.get(p.dupOf) || null;
         if (p.gp) { np.gp = p.gp; np.thumbUrl = p.thumbUrl || ''; if (p.src) np.src = p.src; }
         if (p.fileName) np.fileName = p.fileName;
@@ -1662,7 +1649,7 @@
       newTrip.days.forEach(function (d) {
         d.id = uid('d');
         d.photos = (d.photos || []).map(function (pid) { return idMap.get(pid); }).filter(Boolean);
-        // v21 — layoutPlan(하이라이트·묶음)의 사진 id 도 새 id 로 보존
+        // layoutPlan(하이라이트·묶음)의 사진 id 도 새 id 로 보존
         if (d.layoutPlan) {
           const lp = remapLayoutPlan(d.layoutPlan, idMap);
           if (lp && ((lp.highlights && lp.highlights.length) || (lp.groups && lp.groups.length))) d.layoutPlan = lp;
@@ -1801,7 +1788,7 @@
     return ' · ✨ AI 정리됨 (' + (bits.join(' · ') || '선택 항목') + ')';
   }
 
-  /* ---------- v24: AI로 정리 항목 체크박스 — 기본 모두 켜짐, 멈춘 작업이 있으면 그 job.opts 로 잠금 ---------- */
+  /* ---------- AI로 정리 항목 체크박스 — 기본 모두 켜짐, 멈춘 작업이 있으면 그 job.opts 로 잠금 ---------- */
   const AI_OPT_DEFS = [
     { key: 'dedup', label: '중복 제외' },
     { key: 'captions', label: '캡션' },
@@ -1892,7 +1879,7 @@
 
     const js = ai.jobState(trip);
     const busyNow = ai.isBusy();
-    // 두 AI 버튼은 항상 같은 이름으로 상시 노출 — 스스로 이름을 바꾸지 않는다 (v17)
+    // 두 AI 버튼은 항상 같은 이름으로 상시 노출 — 스스로 이름을 바꾸지 않는다
     if (js) {
       mgEls.resumeRow.hidden = false;
       mgEls.resume.textContent = '▶ 이어서 완료하기 (' + js.donePhotos + ' / ' + js.totalPhotos + '장 완료)';
@@ -1908,7 +1895,7 @@
         aiNoteError = false;
       }
     }
-    // v24 — 항목 체크박스 상태 · 안내문 · 버튼 잠금(0개 선택 · 이어하기 대기)을 한 곳에서 갱신
+    // 항목 체크박스 상태 · 안내문 · 버튼 잠금(0개 선택 · 이어하기 대기)을 한 곳에서 갱신
     paintAiOpts();
     paintNote();
 
@@ -2163,169 +2150,17 @@
   }
 
   /* ------------------------------------------------------------------------
-     10. PDF / 인쇄 (A4 매거진)
+     10. PDF 저장 · 풀스크린 슬라이드쇼
      ------------------------------------------------------------------------ */
-  function printCap(p, no) {
-    return '<div class="print-cap"><span class="no">' + pad2(no) + '</span><span><span class="place">' + esc(p.place || '') + '</span><span class="text">' + esc(p.caption || '') + '</span></span></div>';
-  }
-  function printPhotoCell(p, no, hi) {
-    return '<div class="print-cell' + (hi ? ' hi' : '') + '"><div class="ph"><img src="' + V.photo.src(p) + '" data-pid="' + esc(p.id) + '" alt=""></div>' + printCap(p, no) + '</div>';
-  }
-  function printSig() {
-    if (!state.trip) return '';
-    const t = state.trip;
-    // 인쇄 내용에 영향을 주는 값을 모두 서명에 넣는다 — 제목을 바꿔 저장되기 전에 바로 인쇄해도 미리 만든 인쇄물이 낡지 않는다
-    const bits = [t.id, t.title || '', t.subtitle || '', displayPeriod(t), t.city || '', t.intro || '', t.kicker || '', t.coverPhotoId || '', String(t.updatedAt || 0)];
-    (t.days || []).forEach(function (d) {
-      bits.push(d.date + '|' + (d.title || '') + '|' + (d.note || ''));
-      // v19 — AI 하이라이트·페이지 묶음도 인쇄 페이지 나눔을 바꾸므로 서명에 넣는다
-      const lp = d.layoutPlan && typeof d.layoutPlan === 'object' ? d.layoutPlan : null;
-      if (lp) bits.push('LP:' + (lp.highlights || []).join(',') + '|' + (lp.groups || []).map(function (g) { return g.join('+'); }).join(','));
-      keptPids(d).forEach(function (pid) {
-        const p = state.photos.get(pid);
-        if (p) bits.push(pid + '|' + (p.place || '') + '|' + (p.caption || ''));
-      });
-    });
-    return bits.join('\u0001');
-  }
-  function buildPrint() {
-    if (!state.trip) return;
-    const trip = state.trip; const st = tripStats(trip);
-    const title = esc(trip.title || 'VOYAGE JOURNAL');
-    const parts = [];
-    const cover = trip.coverPhotoId ? state.photos.get(trip.coverPhotoId) : null;
-    parts.push('<section class="print-page print-cover' + (cover ? '' : ' no-photo') + '">' +
-      (cover ? '<div class="pc-bg"><img src="' + V.photo.src(cover) + '" data-pid="' + esc(cover.id) + '" alt=""></div>' : '') +
-      '<div class="pc-content">' +
-        '<div class="pc-kicker">' + esc(trip.kicker || seasonKicker(trip.days)) + '</div>' +
-        '<h1 class="pc-title">' + esc(trip.title || '') + '</h1>' +
-        '<div class="pc-sub">' + esc(trip.subtitle || '') + '</div>' +
-        '<div class="pc-foot"><span><b>PERIOD</b>' + esc(displayPeriod(trip)) + '</span><span><b>PLACE</b>' + esc(trip.city || '') + '</span><span><b>JOURNEY</b>' + st.days + '일 · ' + st.photos + '장 · ' + st.places + '곳</span></div>' +
-      '</div></section>');
-
-    /* 쪽수 — 01 표지 · 02 목차/동선 · 날짜별 가로 펼침면(+ 이어지는 사진면: 레이아웃 엔진의 1·2·3·4장 페이지) · 마지막 FIN */
-    const layouts = computeDayLayouts(trip);
-    let pg = 2;
-    const dayPages = trip.days.map(function (day, di) {
-      if (dayIsEmpty(day)) return { start: 0, contN: 0, hidden: true };
-      pg += 1;
-      const start = pg;
-      const contN = Math.max(0, layouts[di].pages.length - 1);
-      pg += contN;
-      return { start: start, contN: contN };
-    });
-    pg += 1;
-    const finPage = pg;
-
-    const tocRows = trip.days.map(function (day, di) {
-      if (dayIsEmpty(day)) return '';
-      return '<div class="print-toc-row"><span class="n">' + pad2(di + 1) + '</span><span><span class="d">' + u.dateShort(day.date) + ' · DAY ' + (di + 1) + '</span><div class="t">' + esc(day.title || '제목 없는 하루') + '</div></span><span class="p">' + pad2(dayPages[di].start) + '</span></div>';
-    }).join('');
-    const route = gpsPhotos().map(function (p, i) {
-      return '<li><b>' + pad2(i + 1) + '</b><span>' + esc(p.place || '촬영지') + '<span>' + esc(p.caption || '') + '</span></span></li>';
-    }).join('');
-
-    parts.push('<section class="print-page print-contents">' +
-      '<div class="ps-gutter" aria-hidden="true"></div>' +
-      '<div class="ps-spread">' +
-        '<div class="ps-half ps-left"><div class="ps-inner print-ov">' +
-          '<p class="print-eyebrow">CONTENTS</p><h2 class="print-h2">목차</h2>' +
-          (trip.intro ? '<p class="print-intro">' + esc(trip.intro) + '</p>' : '') +
-          '<div class="print-toc">' + tocRows + '</div>' +
-          '<div class="print-stats"><div><b>' + st.days + '</b><span>DAYS</span></div><div><b>' + st.photos + '</b><span>PHOTOS</span></div><div><b>' + st.places + '</b><span>PLACES</span></div></div>' +
-          '<footer class="print-foot"><span>' + title + '</span><span>CONTENTS</span></footer>' +
-        '</div></div>' +
-        '<div class="ps-half ps-right print-mapbox"><div class="ps-inner">' +
-          '<p class="print-eyebrow">ROUTE MAP</p>' +
-          (route
-            ? '<h3 class="print-route-h">여행 동선</h3><ol class="print-route">' + route + '</ol>'
-            : '<div class="print-map-empty"><b>ROUTE MAP</b>GPS 정보가 있는 사진이 있으면<br>여기에 여행 동선이 그려져요.</div>') +
-          '<p class="ps-mapcap">촬영 위치를 따라 자동으로 그린 동선</p>' +
-          '<footer class="print-foot"><span>ROUTE MAP</span><span>' + pad2(2) + '</span></footer>' +
-        '</div></div>' +
-      '</div>' +
-    '</section>');
-
-    trip.days.forEach(function (day, di) {
-      if (dayIsEmpty(day)) return;   // v23 — 포함 사진이 0장인 빈 날짜는 인쇄·PDF 쪽도 만들지 않는다
-      const photos = keptPids(day).map(function (id) { return state.photos.get(id); }).filter(Boolean);
-      const hero = photos[0];
-      const dayLabel = 'DAY ' + pad2(di + 1);
-      const shortDate = u.dateShort(day.date);
-      const keptN = keptPids(day).length;
-      const pages = layouts[di].pages;
-      const first = pages[0] || null;
-      const cell = function (p, hi) { return printPhotoCell(p, state.photoNo.get(p.id) || 1, hi); };
-      const gridHTML = first
-        ? '<div class="print-grid ' + first.printCls + '">' + first.ids.map(function (id) { const p = state.photos.get(id); return p ? cell(p, (first.hiIds || []).indexOf(id) >= 0) : ''; }).join('') + '</div>'
-        : '<div class="print-empty-grid"><span>사진을 더 올리면 이 페이지에 나란히 놓아요</span></div>';
-      parts.push('<section class="print-page print-spread print-day" data-day="' + di + '">' +
-        '<div class="ps-gutter" aria-hidden="true"></div>' +
-        '<div class="ps-spread">' +
-          '<div class="ps-half ps-left"><div class="ps-inner print-opener">' +
-            '<div class="print-day-head"><span class="print-pill">' + dayLabel + '</span><span class="print-day-date">' + u.dateEditorial(day.date) + '</span>' + (layouts[di].heroId && planHighlights(day).indexOf(layouts[di].heroId) >= 0 ? '<span class="print-pick">EDITOR’S PICK</span>' : '') + '</div>' +
-            '<h2 class="print-day-title">' + esc(day.title || '') + '</h2>' +
-            /* v20 — 인쇄 날짜 펼침면 왼쪽(오프너)에 EDITOR’S NOTE, 오른쪽(첫 갤러리)은 사진만 */
-            (day.note ? '<div class="print-opener-note"><div class="print-galhead"><span class="print-gal-kicker">EDITOR’S NOTE</span><span class="print-day-date">' + shortDate + '</span></div><p class="print-note">' + esc(day.note) + '</p></div>' : '') +
-            (hero ? '<div class="print-hero"><div class="ph"><img src="' + V.photo.src(hero) + '" data-pid="' + esc(hero.id) + '" alt=""></div>' + printCap(hero, state.photoNo.get(hero.id) || 1) + '</div>' : '<div class="print-empty">이 날의 사진을 더 올려보세요</div>') +
-            '<footer class="print-foot"><span>' + title + '</span><span>' + dayLabel + ' — ' + shortDate + '</span></footer>' +
-          '</div></div>' +
-          '<div class="ps-half ps-right"><div class="ps-inner print-gallery">' +
-            gridHTML +
-            '<footer class="print-foot"><span>' + dayLabel + ' — ' + shortDate + '</span><span>' + keptN + ' PHOTO' + (keptN === 1 ? '' : 'S') + ' · ' + pad2(dayPages[di].start) + '</span></footer>' +
-          '</div></div>' +
-        '</div>' +
-      '</section>');
-      /* 이어지는 사진면 — 2×2 고정이 아니라 레이아웃 엔진이 고른 1·2·3·4장 페이지 그대로 */
-      pages.slice(1).forEach(function (pgd, ci) {
-        parts.push('<section class="print-page print-cont" data-day="' + di + '" data-layout="' + pgd.key + '"' + (pgd.highlight ? ' data-highlight="1"' : '') + '>' +
-          '<div class="print-day-head"><span class="print-pill">' + dayLabel + '</span><span class="print-day-date">' + u.dateEditorial(day.date) + ' · CONTINUED</span>' + (pgd.highlight ? '<span class="print-pick">EDITOR’S PICK</span>' : '') + '</div>' +
-          '<div class="print-grid ' + pgd.printCls + '">' + pgd.ids.map(function (id) { const p = state.photos.get(id); return p ? cell(p, (pgd.hiIds || []).indexOf(id) >= 0) : ''; }).join('') + '</div>' +
-          '<footer class="print-foot"><span>' + title + ' · ' + dayLabel + ' — ' + shortDate + '</span><span>' + pad2(dayPages[di].start + 1 + ci) + '</span></footer>' +
-        '</section>');
-      });
-    });
-
-    /* FIN — 마무리 페이지 (버튼 없이 에디토리얼 마무리) */
-    parts.push('<section class="print-page print-fin">' +
-      '<div class="print-fin-inner">' +
-        '<p class="print-eyebrow">FIN</p>' +
-        '<span class="print-fin-rule" aria-hidden="true"></span>' +
-        '<h2 class="print-fin-title">End of Journey</h2>' +
-        '<p class="print-fin-trip">' + esc(trip.title || '') + '</p>' +
-        '<p class="print-fin-meta">' + esc(displayPeriod(trip) || '') + (trip.city ? ' · ' + esc(trip.city) : '') + '</p>' +
-        '<div class="print-fin-stats"><div><b>' + st.days + '</b><span>DAYS</span></div><div><b>' + st.photos + '</b><span>PHOTOS</span></div><div><b>' + st.places + '</b><span>PLACES</span></div></div>' +
-      '</div>' +
-      '<footer class="print-foot"><span>' + title + '</span><span>FIN · ' + pad2(finPage) + '</span></footer>' +
-    '</section>');
-
-    printRoot.innerHTML = parts.join('');
-    printRoot.dataset.sig = printSig();
-  }
-  /* 인쇄용 이미지를 미리 디코드해 둔다 — 탭하는 순간 동기로 window.print() 를 불러도 그림이 바로 뜨게 */
-  function decodePrintImages() {
-    Array.from(printRoot.querySelectorAll('img')).forEach(function (img) {
-      if (img.decode) { try { img.decode().catch(function () {}); } catch (e) {} }
-    });
-  }
-  let printBuildTimer = null;
-  /** v21 — 인쇄용 DOM 을 미리 만들지 않는다. PDF 저장 버튼은 js/pdf.js 가 화면 그대로 세로형 PDF 를 직접 만든다.
-      (메모리·속도 절약을 위해 schedulePrintBuild 는 아무 일도 하지 않는다. buildPrint 는 호환용으로 남겨 둔다) */
-  function schedulePrintBuild() { /* v21: no-op — js/pdf.js 직접 생성 */ }
-  /**
-   * PDF 저장 (v21 — 세로형 직접 생성)
-   * window.print() 를 쓰지 않고, 화면의 `01 / N ~ N / N` 페이지 그대로를 PDF 파일로 만들어
-   * 모바일에서는 공유 시트(파일에 저장·카톡), 데스크톱에서는 자동 다운로드한다.
-   */
+  /** PDF 저장 — 화면의 `01 / N ~ N / N` 페이지 그대로를 js/pdf.js 가 세로형 PDF 로 직접 만든다 (window.print 없음).
+      모바일에서는 공유 시트(파일에 저장·카톡), 그 외에는 자동 다운로드. */
   function printBook() {
     if (!state.trip) return;
     if (V.pdf && V.pdf.exportVertical) { V.pdf.exportVertical(state); return; }
     console.warn('[pdf] js/pdf.js 가 없어 PDF를 만들 수 없어요');
   }
 
-  /* ------------------------------------------------------------------------
-     10-B. 풀스크린 슬라이드쇼 (v18)
-     ------------------------------------------------------------------------
+  /* ---------- 풀스크린 슬라이드쇼 ----------
      - 유지(빼기 제외) 사진을 날짜·순서대로 어두운 전체 화면(#14110e)에서 크로스페이드 + 미세한 Ken Burns 로.
      - 기본 4초 자동 넘김 · 일시정지/재생 · 이전/다음 · 카운터 · 닫기 · 화면 탭으로 컨트롤 표시/숨김.
      - 좌우 스와이프·키보드 ←/→/Space/Escape 지원. 깨진 사진은 img[data-pid] 로 전역 error 핸들러가 blobs 에서 복구한다. */
@@ -2342,7 +2177,6 @@
     if (di < 0) return shortDate;
     return 'DAY ' + pad2(di + 1) + (shortDate ? ' · ' + shortDate : '');
   }
-  function slideLayer(name) { return name === 'a' ? slideEls.layerA : slideEls.layerB; }
   function slideImg(name) { return name === 'a' ? slideEls.imgA : slideEls.imgB; }
   function slideSchedule() {
     clearTimeout(slide.timer);
@@ -2617,7 +2451,7 @@
       if (e.target.closest('#aiKeyClear')) { clearKeyClick(); return; }
     });
 
-    // v24 — AI로 정리 항목 체크박스 (끊긴 작업이 있으면 job.opts 로 잠겨 있으니 바꾸지 않고 다시 그린다)
+    // AI로 정리 항목 체크박스 (끊긴 작업이 있으면 job.opts 로 잠겨 있으니 바꾸지 않고 다시 그린다)
     if (mgEls.opts) {
       mgEls.opts.addEventListener('change', function (e) {
         const cb = (e.target && e.target.closest) ? e.target.closest('input[data-ai-opt]') : null;
@@ -2818,7 +2652,6 @@
       if (loc) days.add(loc.dayIndex);
     });
     days.forEach(function (di) { syncTocDay(di); });
-    schedulePrintBuild();
   }
 
   /* ---------- upload / ai 모듈이 쓰는 공용 손 ---------- */
@@ -2850,9 +2683,10 @@
   V.cityFromPlaces = cityFromPlaces;
   V.fillCityFallback = fillCityFallback;
   V.cityAutoRefresh = cityAutoRefresh;
-  V.buildPrint = buildPrint;
   V.buildViews = buildViews;
   V.computeDayLayouts = computeDayLayouts;
+  V.tripStats = tripStats;
+  V.seasonKicker = seasonKicker;
 
   async function init() {
     state.mode = mqDesktop.matches ? 'desktop' : 'mobile';
@@ -2884,7 +2718,7 @@
       openManageSheet: openManageSheet, closeManageSheet: closeManageSheet, renderManageSheet: renderManageSheet,
       openUploadSheet: openUploadSheet, paintUploadSheet: paintUploadSheet, closeUploadSheet: closeUploadSheet,
       openLibrary: openLibrary, closeLibrary: closeLibrary, renderLibrary: renderLibrary,
-      printBook: printBook, buildPrint: buildPrint, applyNavigation: applyNavigation,
+      printBook: printBook, applyNavigation: applyNavigation,
       openSlideshow: openSlideshow, closeSlideshow: closeSlideshow, slideNext: slideNext, slidePrev: slidePrev,
       toggleSlidePlay: toggleSlidePlay, slideshowPhotos: slideshowPhotos, slideState: slide,
       isKeptPhoto: isKeptPhoto, keptPids: keptPids, tripPhotos: tripPhotos,
@@ -2893,7 +2727,7 @@
       placeGroup: placeGroup, applyPlaceToGroup: applyPlaceToGroup, openPhotoSheet: openPhotoSheet, closePhotoSheet: closePhotoSheet,
       openPinSheet: openPinSheet, closePinSheet: closePinSheet, savePinToPhotos: savePinToPhotos, sameDayNoGps: sameDayNoGps,
       pinState: pinState, libraryCount: libraryCount,
-      printSig: printSig, computeDayLayouts: computeDayLayouts, layout: V.layout, pdf: V.pdf, buildViews: buildViews
+      computeDayLayouts: computeDayLayouts, layout: V.layout, pdf: V.pdf, buildViews: buildViews
     };
   }
 
