@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Voyage · 세로형 PDF 직접 생성 (v21) — 순수 JS · 외부 의존성 없음 · 서버 없음 · PWA 에서도 작동
+   Voyage · 세로형 PDF 직접 생성 (v21 · v22) — 순수 JS · 외부 의존성 없음 · 서버 없음 · PWA 에서도 작동
    window.print() 를 쓰지 않고, 웹 매거진과 100% 같은 state.views 화면을 한 쪽씩 그대로 그린다.
    · 1화면 페이지 = 1 PDF 페이지 (표지 · 목차/동선 · 날 오프너 · 날 갤러리 · CONTINUED … · FIN)
      → 앱 하단 카운터의 `01 / N ~ N / N` 과 쪽수·사진 배치·번호·순서·캡션이 그대로 일치한다.
@@ -167,30 +167,61 @@
   }
   function drawPhotoPlaceholder(ctx, x, y, w, h) {
     ctx.save();
-    ctx.fillStyle = '#f3eee5'; ctx.fillRect(x, y, w, h);
-    ctx.strokeStyle = '#ebe4d8'; ctx.lineWidth = 5;
+    ctx.fillStyle = '#f1ebdf'; ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = '#e2d8c6'; ctx.lineWidth = 5;
     var span = w + h;
     for (var d = -h; d < span; d += 20) { ctx.beginPath(); ctx.moveTo(x + d, y + h); ctx.lineTo(x + d + h, y); ctx.stroke(); }
     ctx.restore();
     var small = h < 90 || w < 110;
-    var lines = wrapLines(ctx, '사진을 불러오지 못했어요', Math.max(40, w - 14), { weight: 400, size: small ? 9 : 11, serif: false });
-    setFont(ctx, { weight: 400, size: small ? 9 : 11, serif: false });
-    var lh = (small ? 9 : 11) * 1.45;
+    var size = small ? 9.5 : 12;
+    var lines = wrapLines(ctx, '사진을 불러오지 못했어요', Math.max(40, w - 14), { weight: 500, size: size, serif: false });
+    setFont(ctx, { weight: 500, size: size, serif: false });
+    var lh = size * 1.45;
     var top = y + h / 2 - (lines.length * lh) / 2;
-    ctx.fillStyle = MUTED;
+    ctx.fillStyle = '#5e574c';
     lines.forEach(function (ln, i) { ctx.textAlign = 'center'; ctx.fillText(ln, x + w / 2, top + i * lh + lh * 0.78); });
     ctx.textAlign = 'left';
+  }
+  function photoResOk(res) { return !!(res && res.source && res.w > 0 && res.h > 0); }
+  /** 픽셀이 실제로 칠해지는지 24×24 프로브로 확인 — iOS Safari createImageBitmap 이 빈/투명 비트맵을 무음으로 돌려주는 경우를 걸러 낸다 */
+  function probeDrawable(res) {
+    var c = null;
+    try {
+      c = document.createElement('canvas'); c.width = 24; c.height = 24;
+      var g = c.getContext('2d', { willReadFrequently: true });
+      if (!g) return true; // 판단 도구가 없으면 막지 않는다
+      var iw = res.w, ih = res.h;
+      var s = Math.max(24 / iw, 24 / ih), sw = 24 / s, sh = 24 / s;
+      g.drawImage(res.source, (iw - sw) / 2, (ih - sh) / 2, sw, sh, 0, 0, 24, 24);
+      var d = g.getImageData(0, 0, 24, 24).data;
+      for (var i = 3; i < d.length; i += 4) if (d[i] !== 0) return true;
+      return false; // 픽셀 하나도 안 칠해짐 → 빈(투명) 비트맵
+    } catch (e) {
+      // 캔버스 오염(SecurityError)은 판단 불가 → 통과, 그 밖(drawImage 실패)은 그릴 수 없는 이미지
+      if (e && /SecurityError|taint/i.test((e.name || '') + ' ' + (e.message || ''))) return true;
+      return false;
+    } finally {
+      if (c) { try { c.width = 0; c.height = 0; } catch (e2) {} }
+    }
   }
   /** figure.photo — 둥근 모서리 2px · cover/contain · 번호 배지 · pick 칩 · hi 테두리 */
   function drawPhoto(ctx, res, x, y, w, h, o) {
     o = o || {};
     if (w <= 0 || h <= 0) return;
     var r = o.radius == null ? 2 : o.radius;
+    var ok = photoResOk(res);
     ctx.save();
     rrPath(ctx, x, y, w, h, r); ctx.clip();
-    if (res) {
-      if (o.contain) { ctx.fillStyle = PAPER_WARM; ctx.fillRect(x, y, w, h); drawContainImg(ctx, res, x, y, w, h); }
-      else drawCoverImg(ctx, res, x, y, w, h);
+    if (ok) {
+      try {
+        if (o.contain) { ctx.fillStyle = PAPER_WARM; ctx.fillRect(x, y, w, h); drawContainImg(ctx, res, x, y, w, h); }
+        else drawCoverImg(ctx, res, x, y, w, h);
+      } catch (e) {
+        // 그리다 실패해도 무음 빈 박스로 두지 않는다 — 안내 상자로 덮는다
+        ok = false;
+        if (V.photo && V.photo.diag) V.photo.diag('pdf-photo-draw-fail', '', e && e.message);
+      }
+      if (!ok) drawPhotoPlaceholder(ctx, x, y, w, h);
     } else {
       drawPhotoPlaceholder(ctx, x, y, w, h);
     }
@@ -799,7 +830,7 @@
     if (n <= 1) return { rows: [{ cols: [{ w: W, h: isCont ? 0.56 : 0.48 }] }], colGap: 0, rowGap: 0, contain: contain };
     if (n === 2) {
       if (polaroid) return { polaroid: true, rows: [{ cols: [{ w: w2g, h: 0 }, { w: w2g, h: 0 }] }], colGap: 12, rowGap: 0, contain: false };
-      if (stack) { var hs = isCont ? 0.27 : 0.25; return { rows: [{ cols: [{ w: W, h: hs }] }, { cols: [{ w: W, h: hs }] }], colGap: 12, rowGap: 12, contain: false }; }
+      if (stack) { var hs = isCont ? 0.27 : 0.25; return { stack: true, rows: [{ cols: [{ w: W, h: hs }] }, { cols: [{ w: W, h: hs }] }], colGap: 12, rowGap: 12, contain: false }; }
       var h2 = isCont ? 0.36 : 0.34;
       return { rows: [{ cols: [{ w: w2g, h: h2 }, { w: w2g, h: h2 }] }], colGap: 12, rowGap: 12, contain: false };
     }
@@ -840,6 +871,19 @@
         }).filter(function (it) { return !!it.p; })
       };
     }).filter(function (r) { return r.items.length; });
+
+    // v22: layout-2 stack — 두 칸을 같은 높이로 나누면 반대쪽 사진이 크게 잘리므로, 사진마다 실제 비율(ar = w/h)대로 높이를 가변 배분한다.
+    // 가로 사진은 가로형(전체 너비) · 세로 사진은 길쭉한 세로형. 세로 사진 높이는 화면의 42% 까지로 제한하고, 한도에 걸리면 칸을 좁혀 비율을 지킨다(가운데 정렬).
+    var isStack = !!desc.stack, STACK_MAX_H = 0.42 * PH;
+    if (isStack) {
+      rows.forEach(function (r) {
+        var it = r.items[0], p = it.p;
+        var ar = (p && p.w && p.h) ? (p.w / p.h) : 1.5;
+        var natH = W / ar;                      // 전체 너비일 때의 비율 높이
+        var hh = Math.min(natH, STACK_MAX_H);   // 너무 긴 세로는 한도
+        it.ar = ar; it.w = Math.min(W, hh * ar); it.hFrac = hh / PH;
+      });
+    }
 
     var capOptsFor = function (row, it) {
       if (row.small) return { no: it.no, textSize: 11.5, lineH: 1.35, numW: 18, noSize: 8, placeSize: 8 };
@@ -900,8 +944,12 @@
         return;
       }
       r.items.forEach(function (it) {
-        drawPhoto(ctx, imgs.get(it.p.id), x, y, it.w, phH, { no: it.no, hi: it.hi, pick: it.hi, contain: desc.contain, radius: 2 });
-        if (r.capH) drawCap(ctx, it.p, x, y + phH + 8, it.w, capOptsFor(r, it));
+        var iw = it.w;
+        // 높이가 줄어들면(stack) 너비도 같이 줄여 사진 비율을 지킨다 · 가운데 정렬
+        if (isStack && scale < 1) iw = Math.min(it.w, phH * it.ar);
+        var ix = isStack ? padL + (W - iw) / 2 : x;
+        drawPhoto(ctx, imgs.get(it.p.id), ix, y, iw, phH, { no: it.no, hi: it.hi, pick: it.hi, contain: desc.contain, radius: 2 });
+        if (r.capH) drawCap(ctx, it.p, ix, y + phH + 8, iw, capOptsFor(r, it));
         x += it.w + desc.colGap;
       });
       y += phH + (r.capH ? 8 + r.capH : 0) + desc.rowGap;
@@ -941,41 +989,52 @@
     var footTop = drawFoot(ctx, 'VOYAGE JOURNAL', 'FIN', padL, padR, padB);
     var areaTop = 30, areaBottom = footTop - 10;
     var meta = (displayPeriod(trip) || '') + (trip.city ? ' · ' + trip.city : '');
-    // 블록 높이 계산
-    var hK = 10 * 1.2, hRule = 15 + 1 + 16, hTitle = 42, hTrip = trip.title ? 12 + 18 * 1.25 : 0, hMeta = meta ? 10 + 9 * 1.3 : 0;
+    var mid = PW / 2; // v22: FIN·가로선·제목·날짜·숫자·라벨 모두 이 중심선(PW/2)에 정렬
+    var titleOpt = { weight: 500, style: 'italic', size: 18, serif: true, color: INK_SOFT, lineH: 1.25 };
+    var tl = trip.title ? wrapLines(ctx, trip.title, PW - 80, titleOpt) : [];
+    // 블록 높이 계산 (제목이 여러 줄이어도 가운데 정렬이 맞도록 줄 수만큼 높이를 센다)
+    var hK = 10 * 1.2, hRule = 15 + 1 + 16, hTitle = 42, hTrip = tl.length ? 12 + tl.length * 18 * 1.25 : 0, hMeta = meta ? 10 + 9 * 1.3 : 0;
     var hStats = 20 + 14 + 26 + 4 + 8 * 1.2;
     var blockH = hK + hRule + hTitle + hTrip + hMeta + hStats;
     var y = areaTop + Math.max(0, (areaBottom - areaTop - blockH) / 2);
     setFont(ctx, { weight: 700, size: 10, serif: false });
-    paintTracked(ctx, 'FIN', PW / 2 - measureTracked(ctx, 'FIN', 10 * 0.36) / 2, y + 8.5, 10 * 0.36, TERRA);
+    paintTracked(ctx, 'FIN', mid - measureTracked(ctx, 'FIN', 10 * 0.36) / 2, y + 8.5, 10 * 0.36, TERRA);
     y += hK;
-    ctx.fillStyle = TERRA; ctx.fillRect(PW / 2 - 23, y + 15, 46, 1);
+    ctx.fillStyle = TERRA; ctx.fillRect(mid - 23, y + 15, 46, 1);
     y += hRule;
-    paintText(ctx, 'End of Journey', PW / 2, y + 42 * 0.82, { weight: 600, size: 42, serif: true, color: INK, align: 'center' });
+    paintText(ctx, 'End of Journey', mid, y + 42 * 0.82, { weight: 600, size: 42, serif: true, color: INK, align: 'center' });
     y += hTitle;
-    if (trip.title) {
-      var tl = wrapLines(ctx, trip.title, PW - 80, { weight: 500, style: 'italic', size: 18, serif: true });
+    if (tl.length) {
       y += 12;
-      y += drawLines(ctx, tl, PW / 2 - (PW - 80) / 2, y, { weight: 500, style: 'italic', size: 18, serif: true, color: INK_SOFT, lineH: 1.25 });
+      // v22: 여행 제목을 왼쪽(x=40) 정렬로 그려 크게 왼쪽으로 치우쳐 있던 것 → 줄마다 가운데 정렬
+      y += drawLines(ctx, tl, mid, y, Object.assign({ align: 'center' }, titleOpt));
     }
     if (meta) {
       y += 10;
       setFont(ctx, { weight: 600, size: 9, serif: false });
       var mtr = 9 * 0.18, mw = measureTracked(ctx, meta.toUpperCase(), mtr);
-      paintTracked(ctx, meta.toUpperCase(), PW / 2 - mw / 2, y + 9 * 0.85, mtr, MUTED);
+      paintTracked(ctx, meta.toUpperCase(), mid - mw / 2, y + 9 * 0.85, mtr, MUTED);
       y += 9 * 1.3;
     }
     y += 20;
     var stats = [{ n: st.days, l: 'DAYS' }, { n: st.photos, l: 'PHOTOS' }, { n: st.places, l: 'PLACES' }];
-    var gaps = 22, widths = stats.map(function (s) { setFont(ctx, { weight: 600, size: 8, serif: false }); return Math.max(40, measureTracked(ctx, s.l, 8 * 0.24)); });
+    var ltr = 8 * 0.24, nOpt = { weight: 500, size: 26, serif: true, color: INK };
+    setFont(ctx, nOpt);
+    var numWs = stats.map(function (s) { return ctx.measureText(String(s.n)).width; });
+    setFont(ctx, { weight: 600, size: 8, serif: false });
+    var labelWs = stats.map(function (s) { return measureTracked(ctx, s.l, ltr); });
+    var gaps = 22;
+    var widths = stats.map(function (s, i) { return Math.max(40, numWs[i], labelWs[i]); });
     var totalW = widths.reduce(function (a, b) { return a + b; }, 0) + gaps * (stats.length - 1);
-    var sx = PW / 2 - totalW / 2;
+    var sx = mid - totalW / 2;
     ctx.save(); ctx.strokeStyle = LINE; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(sx, y + 0.5); ctx.lineTo(sx + totalW, y + 0.5); ctx.stroke(); ctx.restore();
     y += 15;
     stats.forEach(function (s, i) {
-      paintText(ctx, String(s.n), sx, y + 26 * 0.82, { weight: 500, size: 26, serif: true, color: INK });
+      // v22: 숫자·라벨을 각 칸의 가운데(cx)에 함께 정렬 — 예전엔 칸 왼쪽(sx)에 붙어 라벨 대비 왼쪽으로 치우쳤다
+      var cx = sx + widths[i] / 2;
+      paintText(ctx, String(s.n), cx, y + 26 * 0.82, Object.assign({ align: 'center' }, nOpt));
       setFont(ctx, { weight: 600, size: 8, serif: false });
-      paintTracked(ctx, s.l, sx, y + 26 + 4 + 8 * 0.85, 8 * 0.24, MUTED);
+      paintTracked(ctx, s.l, cx - labelWs[i] / 2, y + 26 + 4 + 8 * 0.85, ltr, MUTED);
       sx += widths[i] + gaps;
     });
   }
@@ -1049,56 +1108,127 @@
   /* ------------------------------------------------------------------------
      11. 사진 읽기 — 한 쪽씩 읽고 바로 놓아 준다
      ------------------------------------------------------------------------ */
-  async function decodeUrl(url, cors) {
+  /* v22: 사진 읽기 — iOS Safari 에서 연속 디코딩 중 createImageBitmap 이 실패하거나 빈/0px 비트맵을 무음으로 돌려주는 경우를 막는다
+     1) createImageBitmap → 24×24 프로브로 실제 픽셀이 칠해지는지 확인(빈 비트맵이면 버리고) → new Image()(objectURL + decode()) 폴백
+     2) 실패하면 잠깐 대기 후 1회 재시도
+     3) blobs 저장소에서 못 읽으면 화면의 objectURL(V.photo.ensureUrl/src) · thumbUrl · url 폴백
+     4) 그래도 실패할 때만 drawPhoto 가 '사진을 불러오지 못했어요' 안내 상자를 그린다 (무음 빈 박스 금지) */
+  function imageFromUrl(url, cors) {
     return new Promise(function (resolve) {
-      var img = new Image();
+      if (!url) { resolve(null); return; }
+      var img = new Image(), done = false;
       if (cors) img.crossOrigin = 'anonymous';
-      var done = false;
-      var fin = function (v) { if (!done) { done = true; resolve(v); } };
-      img.onload = function () { fin({ source: img, w: img.naturalWidth || img.width || 1, h: img.naturalHeight || img.height || 1, release: function () { try { img.src = ''; } catch (e) {} } }); };
+      var timer = setTimeout(function () { fin(null); }, 15000);
+      function fin(v) { if (!done) { done = true; clearTimeout(timer); resolve(v); } }
+      function ok() {
+        var w = img.naturalWidth || img.width || 0, h = img.naturalHeight || img.height || 0;
+        if (!(w > 0 && h > 0)) { fin(null); return; }
+        var res = { source: img, w: w, h: h, release: function () { try { img.src = ''; } catch (e) {} } };
+        // 실제로 그려지는지 확인 — 투명 placeholder(PLACEHOLDER svg)나 못 그리는 그림은 버린다
+        if (probeDrawable(res)) fin(res);
+        else { try { img.src = ''; } catch (e) {} fin(null); }
+      }
+      img.onload = function () {
+        // decode() 로 실제 디코딩 완료까지 확인 — iOS Safari 는 onload 직후 그리면 간헐적으로 빈 그림이 나올 수 있다
+        if (typeof img.decode === 'function') {
+          try { img.decode().then(ok, function () { ok(); }); } catch (e) { ok(); }
+        } else ok();
+      };
       img.onerror = function () { fin(null); };
-      img.src = url;
+      try { img.src = url; } catch (e) { fin(null); }
     });
   }
+  async function decodeUrl(url, cors) {
+    var r = await imageFromUrl(url, cors);
+    if (!r) return null;
+    return r;
+  }
   async function decodeBlob(blob) {
+    if (!blob || !blob.size) return null;
     if (typeof window.createImageBitmap === 'function') {
+      var bmp = null;
       try {
-        var bmp = await window.createImageBitmap(blob);
-        if (bmp && bmp.width) return { source: bmp, w: bmp.width, h: bmp.height, release: function () { try { bmp.close(); } catch (e) {} } };
-      } catch (e) {}
+        bmp = await window.createImageBitmap(blob);
+        if (bmp && bmp.width > 0 && bmp.height > 0) {
+          var cand = { source: bmp, w: bmp.width, h: bmp.height, release: function () { try { bmp.close(); } catch (e) {} } };
+          // 24×24 프로브: 픽셀이 하나도 안 칠해지면 iOS Safari 의 빈 비트맵 → 닫고 Image() 폴백으로 간다
+          if (probeDrawable(cand)) return cand;
+          if (V.photo && V.photo.diag) V.photo.diag('pdf-bmp-blank', '', 'createImageBitmap blank ' + bmp.width + 'x' + bmp.height);
+        } else if (V.photo && V.photo.diag) {
+          V.photo.diag('pdf-bmp-zero', '', 'createImageBitmap ' + (bmp ? bmp.width + 'x' + bmp.height : 'null'));
+        }
+      } catch (e) {
+        if (V.photo && V.photo.diag) V.photo.diag('pdf-bmp-fail', '', e && e.message);
+      }
+      if (bmp) { try { bmp.close(); } catch (e) {} }
     }
+    // 1) new Image() + objectURL + decode() 폴백
     var url = '';
     try { url = URL.createObjectURL(blob); } catch (e) { return null; }
-    var r = await decodeUrl(url, false);
-    if (r) { var rel = r.release; r.release = function () { try { URL.revokeObjectURL(url); } catch (e) {} rel(); }; return r; }
+    var r = await imageFromUrl(url, false);
+    if (r) {
+      var rel = r.release;
+      r.release = function () { try { URL.revokeObjectURL(url); } catch (e) {} rel(); };
+      return r;
+    }
     try { URL.revokeObjectURL(url); } catch (e) {}
+    return null;
+  }
+  async function loadPhotoOnce(p) {
+    if (!p) return null;
+    // 1) 로컬 사진 — 원본은 blobs 저장소(immutable)
+    if (V.photo && V.photo.isLocal && V.photo.isLocal(p)) {
+      var blob = null;
+      try { if (V.photo.blobOf) blob = await V.photo.blobOf(p.id); } catch (e) {}
+      if (!blob && p.blob) blob = p.blob;
+      if (blob && blob.size) {
+        var rb = await decodeBlob(blob);
+        if (rb) return rb;
+      }
+      // 3) 진짜 blobs 저장소에서 못 읽을 때 — 화면이 들고 있는 objectURL → thumbUrl → url
+      var ou = '';
+      try {
+        if (V.photo.ensureUrl) ou = await V.photo.ensureUrl(p.id);
+        else if (V.photo.src) ou = V.photo.src(p);
+      } catch (e) {}
+      if (ou && ou !== V.photo.PLACEHOLDER && ou.indexOf('data:image/svg') !== 0) {
+        var ro = await decodeUrl(ou, false);
+        if (ro) return ro;
+      }
+      if (p.thumbUrl) { var rt = await decodeUrl(p.thumbUrl, false); if (rt) return rt; }
+      if (p.url) { var rl = await decodeUrl(p.url, false); if (rl) return rl; }
+      return null;
+    }
+    // 2) 구글 포토 — Worker /thumb(900) → 직통
+    if (p.gp || p.src === 'gphotos') {
+      if (V.gp && V.gp.thumbUrl) {
+        var purl = V.gp.thumbUrl(p, 900);
+        if (purl) {
+          try {
+            var res = await fetch(purl, { mode: 'cors', credentials: 'omit' });
+            if (res && res.ok) { var b = await res.blob(); if (b && b.size) { var rr = await decodeBlob(b); if (rr) return rr; } }
+          } catch (e) {}
+        }
+      }
+      var direct = p.url || (p.gp ? String(p.gp) + '=w1600' : '');
+      if (direct) { var dr = await decodeUrl(direct, true); if (dr) return dr; }
+      if (p.thumbUrl) { var tr = await decodeUrl(p.thumbUrl, true); if (tr) return tr; }
+      return null;
+    }
+    if (p.url) return await decodeUrl(p.url, false);
+    if (p.thumbUrl) return await decodeUrl(p.thumbUrl, false);
     return null;
   }
   async function loadPhoto(p) {
     if (!p) return null;
     try {
-      if (V.photo && V.photo.isLocal && V.photo.isLocal(p)) {
-        var blob = null;
-        if (V.photo.blobOf) blob = await V.photo.blobOf(p.id);
-        if (!blob && p.blob) blob = p.blob;
-        if (blob && blob.size) return await decodeBlob(blob);
-        return null;
-      }
-      if (p.gp || p.src === 'gphotos') {
-        if (V.gp && V.gp.thumbUrl) {
-          var purl = V.gp.thumbUrl(p, 900);
-          if (purl) {
-            try {
-              var res = await fetch(purl, { mode: 'cors', credentials: 'omit' });
-              if (res && res.ok) { var b = await res.blob(); if (b && b.size) { var rr = await decodeBlob(b); if (rr) return rr; } }
-            } catch (e) {}
-          }
-        }
-        var direct = p.url || (p.gp ? String(p.gp) + '=w1600' : '');
-        if (direct) { var dr = await decodeUrl(direct, true); if (dr) return dr; }
-        return null;
-      }
-      if (p.url) return await decodeUrl(p.url, false);
+      var r = await loadPhotoOnce(p);
+      if (r) return r;
+      // 2) 1회 재시도 — 잠깐 대기 후 다시 읽는다 (iOS Safari 연속 디코딩 중 일시 실패 대비)
+      await new Promise(function (resolve) { setTimeout(resolve, 180); });
+      r = await loadPhotoOnce(p);
+      if (r) return r;
+      if (V.photo && V.photo.diag) V.photo.diag('pdf-photo-fail', p && p.id, 'retry exhausted');
     } catch (e) {
       if (V.photo && V.photo.diag) V.photo.diag('pdf-photo-fail', p && p.id, e && e.message);
     }
@@ -1207,7 +1337,7 @@
     if (m.close) m.close.addEventListener('click', closeModal);
     if (m.share) m.share.addEventListener('click', function () {
       if (!lastFile) return;
-      if (canShareFiles(lastFile)) shareFile(lastFile, lastMeta && lastMeta.title).then(function (r) {
+      if (canShareFiles(lastFile)) shareFile(lastFile).then(function (r) {
         if (r === 'shared' || r === 'aborted') closeModal();
       });
       else downloadFile(lastFile);
@@ -1229,8 +1359,9 @@
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(function () { try { URL.revokeObjectURL(url); } catch (e) {} }, 60000);
   }
-  function shareFile(file, title) {
-    return navigator.share({ files: [file], title: title || 'Voyage Journal' }).then(function () {
+  function shareFile(file) {
+    // v22: title·text 를 함께 넘기면 iOS 공유 시트가 제목을 '텍스트.txt' 파일로 같이 저장한다 → files 만 넘긴다
+    return navigator.share({ files: [file] }).then(function () {
       try { V.toast('PDF를 공유했어요'); } catch (e) {}
       return 'shared';
     }, function (err) {
@@ -1320,7 +1451,7 @@
           if (!opts.noDownload) downloadFile(file);
           mode = 'download';
         } else if (active) {
-          var r = await shareFile(file, lastMeta.title);
+          var r = await shareFile(file);
           if (r === 'shared' || r === 'aborted') { closeModal(); return lastMeta; }
           mode = 'share';
         } else {

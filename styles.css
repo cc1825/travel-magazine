@@ -1035,6 +1035,18 @@ figure.photo.flash::after { content: ""; position: absolute; inset: 0; border: 2
   .day-cont .gal-grid.layout-1 .photo { height: 56vh; }
   .day-cont .gal-grid.layout-2 .photo { height: 36vh; }
   .day-cont .gal-grid.layout-2.stack .photo { height: 27vh; }
+  /* v22 — 가로+세로가 섞인 2장 stack: 두 칸을 똑같은 높이로 나누지 않고 사진마다 실제 비율(--ar = w/h)대로 높이를 가변 배분한다.
+     가로 사진은 가로형(전체 너비), 세로 사진은 길쭉한 세로형 — 화면 높이 한도(42vh) 안에서 비율을 지키고, 한도에 걸리면 좁아져서 가운데 정렬 */
+  .gal-grid.layout-2.stack .ph-card .photo,
+  .day-cont .gal-grid.layout-2.stack .ph-card .photo {
+    height: auto; flex: none; width: 100%; aspect-ratio: var(--ar, 1.5);
+    max-width: min(100%, calc(42vh * var(--ar, 1.5))); margin-left: auto; margin-right: auto;
+  }
+  /* 좁아져서 가운데로 온 사진은 캡션도 사진 너비에 맞춰 같이 가운데 정렬 */
+  .gal-grid.layout-2.stack .ph-card .cap,
+  .day-cont .gal-grid.layout-2.stack .ph-card .cap {
+    width: 100%; max-width: min(100%, calc(42vh * var(--ar, 1.5))); margin-left: auto; margin-right: auto;
+  }
   .day-cont .gal-grid.layout-3 .ph-card:nth-child(1) .photo { height: 36vh; }
   .day-cont .gal-grid.layout-3.btm .ph-card:nth-child(1) .photo, .day-cont .gal-grid.layout-3.btm .ph-card:nth-child(2) .photo { height: 23vh; }
   .day-cont .gal-grid.layout-3.btm .ph-card:nth-child(3) .photo { height: 34vh; }

@@ -1,8 +1,8 @@
 /* ==========================================================================
-   Voyage · 매거진 레이아웃 엔진 (v20) — 순수 계산 모듈 (DOM·저장 없음)
+   Voyage · 매거진 레이아웃 엔진 (v20·v22) — 순수 계산 모듈 (DOM·저장 없음)
    100% 시간순: 어느 페이지도 사진 순서를 바꾸지 않는다. 모든 페이지는 시간순 배열의 연속 구간이다.
 
-   · 1장 풀샷(solo) · 2장(가로 2단 / 세로 2장 polaroid / 가로 2장 위·아래 stack) ·
+   · 1장 풀샷(solo) · 2장(세로 둘 → 좌우 polaroid / 하나라도 가로 → 위·아래 stack / 그 외 → 2단) ·
      3장 비대칭 3-cut(좌측 세로 큰 칸 · 우측 세로 큰 칸 · 위쪽 가로 큰 칸 · 아래쪽 가로 큰 칸) ·
      4장(2×2 그리드 / 위 와이드 1장 + 아래 3칸 feat) → 어느 페이지에도 빈 사분면이 생기지 않는다.
    · 장수 맞춤: 남은 장수를 정확히 1·2·3·4장 페이지로만 나눈다.
@@ -83,7 +83,9 @@
       if (isPortrait(ps[0]) && isPortrait(ps[1])) {
         return Object.assign(base, { key: '2p', cls: 'layout-2 polaroid', printCls: 'p2 pol', polaroid: true, highlight: hasHi });
       }
-      if (isLandscape(ps[0]) && isLandscape(ps[1])) {
+      // v22: 둘 다 세로일 때만 좌우 폴라로이드. 하나라도 가로면 위/아래 stack — 가로+세로 섞임이 좁은 세로 2단(layout-2)으로
+      // 떨어져 가로 사진 양쪽 얼굴이 잘리던 문제를 막는다 (예전엔 둘 다 가로일 때만 stack)
+      if (isLandscape(ps[0]) || isLandscape(ps[1])) {
         return Object.assign(base, { key: '2s', cls: 'layout-2 stack', printCls: 'p2 stack', stack: true, highlight: hasHi });
       }
       return Object.assign(base, { key: '2', cls: 'layout-2', printCls: 'p2', highlight: hasHi });

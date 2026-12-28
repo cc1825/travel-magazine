@@ -472,7 +472,9 @@
 
   function galleryCardHTML(p, polaroid, hi) {
     const no = state.photoNo.get(p.id) || 1;
-    return '<div class="ph-card' + (polaroid ? ' polaroid' : '') + (hi ? ' hi' : '') + '">' +
+    // v22 — stack 2장에서 사진마다 실제 비율(--ar = w/h)을 지켜 높이를 가변 배분한다 (가로는 가로형 · 세로는 세로형)
+    const ar = (p && p.w && p.h && p.h > 0) ? Math.round((p.w / p.h) * 10000) / 10000 : 0;
+    return '<div class="ph-card' + (polaroid ? ' polaroid' : '') + (hi ? ' hi' : '') + '"' + (ar ? ' style="--ar: ' + ar + '"' : '') + '>' +
       '<figure class="photo" data-photo-id="' + p.id + '" data-action="photo" title="탭해서 크게 보고 편집">' +
         '<img src="' + V.photo.src(p) + '" data-pid="' + esc(p.id) + '" alt="' + esc(p.caption || p.place || '여행 사진') + '">' +
         '<span class="photo-no">' + pad2(no) + '</span>' +

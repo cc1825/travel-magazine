@@ -1,5 +1,5 @@
-/* Voyage · 여행 매거진 — offline app-shell cache (v21: 화면 그대로 세로형 PDF 직접 생성 js/pdf.js (window.print 대체) · 보고 있는 여행 내보내기/여행 불러오기 · iOS 안전 dataUrlToBlob · dupOf/gp/layoutPlan 보존) */
-const CACHE = 'voyage-shell-v21';
+/* Voyage · 여행 매거진 — offline app-shell cache (v22: 가로+세로 2장 stack · FIN 중앙 정렬 · 공유 시트 텍스트.txt 제거 · 누락 사진 방지(Image() 폴백·재시도·빈 박스 금지)) */
+const CACHE = 'voyage-shell-v22';
 const SHELL = [
   './',
   './index.html',
