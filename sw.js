@@ -1,5 +1,5 @@
-/* Voyage · 여행 매거진 — offline app-shell cache (v20: 100% 시간순 · 다양한 레이아웃(stack·btm·feat) · 폴라로이드 여백 수정 · 중복 사진 비교·교체 시트 · EDITOR’S NOTE 오프너 이동 · SVG 컨트롤 · 캡션 밀림 수정) */
-const CACHE = 'voyage-shell-v20';
+/* Voyage · 여행 매거진 — offline app-shell cache (v21: 화면 그대로 세로형 PDF 직접 생성 js/pdf.js (window.print 대체) · 보고 있는 여행 내보내기/여행 불러오기 · iOS 안전 dataUrlToBlob · dupOf/gp/layoutPlan 보존) */
+const CACHE = 'voyage-shell-v21';
 const SHELL = [
   './',
   './index.html',
@@ -8,6 +8,7 @@ const SHELL = [
   './js/upload.js',
   './js/ai.js',
   './js/layout.js',
+  './js/pdf.js',
   './js/app.js',
   './manifest.webmanifest',
   './vendor/leaflet.js',

@@ -1390,7 +1390,7 @@
   }
 
   /* ------------------------------------------------------------------------
-     8. 여행 목록 · JSON 내보내기/불러오기
+     8. 여행 목록 · 보고 있는 여행 내보내기 / 여행 불러오기 (v21)
      ------------------------------------------------------------------------ */
   /** 여행 목록에 보여 줄 진짜 장수 — 열려 있는 여행은 화면의 state.photos 로 바로 세고,
       다른 여행은 저장해 둔 trip.photoCount(있으면) 또는 그 여행의 photos 메타를 읽어 센다.
@@ -1484,6 +1484,23 @@
       fr.readAsDataURL(blob);
     });
   }
+  /** data: URL → Blob (동기 · v21) — iOS Safari 에서 fetch(dataUrl) 이 메모리·실패 위험이 있어 atob 로 직접 푼다 */
+  function dataUrlToBlob(dataUrl) {
+    const s = String(dataUrl || '');
+    const m = /^data:([^;,]*)(;base64)?,/.exec(s);
+    if (!m) return null;
+    const mime = m[1] || 'application/octet-stream';
+    const body = s.slice(m[0].length);
+    try {
+      if (m[2]) {
+        const bin = atob(body);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+        return new Blob([bytes], { type: mime });
+      }
+      return new Blob([decodeURIComponent(body)], { type: mime });
+    } catch (e) { return null; }
+  }
   async function exportCurrentTrip() {
     if (!state.trip) return;
     const trip = state.trip;
@@ -1500,6 +1517,11 @@
       };
       if (p.captionEdited) o.captionEdited = true;
       if (p.placeEdited) o.placeEdited = true;
+      // v21 — 중복 연결(dupOf · 불러올 때 새 id 로 재매핑) · 구글 포토 메타(gp) · 파일 정보 보존
+      if (p.dupOf) o.dupOf = p.dupOf;
+      if (p.gp) { o.gp = p.gp; o.thumbUrl = p.thumbUrl || ''; if (p.src) o.src = p.src; }
+      if (p.fileName) o.fileName = p.fileName;
+      if (p.fileSize != null) o.fileSize = p.fileSize;
       if (!p.url && !p.gp) {
         const blob = await V.photo.blobOf(id);
         if (blob) { try { o.dataUrl = await blobToDataURL(blob); } catch (e) {} }
@@ -1514,7 +1536,17 @@
     a.href = url; a.download = 'voyage-' + slug + '.json';
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
-    toast('여행을 JSON 파일로 내보냈어요');
+    toast('보고 있는 여행을 파일로 내보냈어요');
+  }
+  /** 저장된 layoutPlan 안의 사진 id(highlights·groups)를 새 id 로 다시 매핑한다 (v21) */
+  function remapLayoutPlan(plan, idMap) {
+    if (!plan || typeof plan !== 'object') return null;
+    const out = {};
+    if (Array.isArray(plan.highlights)) out.highlights = plan.highlights.map(function (id) { return idMap.get(id); }).filter(Boolean);
+    if (Array.isArray(plan.groups)) {
+      out.groups = plan.groups.map(function (g) { return (Array.isArray(g) ? g : []).map(function (id) { return idMap.get(id); }).filter(Boolean); }).filter(function (g) { return g.length; });
+    }
+    return out;
   }
   async function importJsonFile(file) {
     try {
@@ -1527,21 +1559,37 @@
       const idMap = new Map();
       const newPhotos = [];
       const newBlobs = [];
-      for (const p of (data.photos || [])) {
-        const nid = uid('p'); idMap.set(p.id, nid);
+      const srcPhotos = data.photos || [];
+      srcPhotos.forEach(function (p) { if (p && p.id) idMap.set(p.id, uid('p')); });
+      for (const p of srcPhotos) {
+        if (!p || !p.id) continue;
+        const nid = idMap.get(p.id);
+        // v21 — fetch(dataUrl) 대신 동기 dataUrlToBlob (iOS Safari 메모리/실패 방지)
         let blob = null;
-        if (p.dataUrl) { const res = await fetch(p.dataUrl); blob = await res.blob(); }
+        if (p.dataUrl) blob = dataUrlToBlob(p.dataUrl);
         if (blob && blob.size > 0) newBlobs.push({ id: nid, blob: blob });
-        newPhotos.push({
+        const np = {
           id: nid, tripId: newId, url: blob ? null : (p.url || null), date: p.date, takenAt: p.takenAt,
           lat: p.lat, lng: p.lng, caption: p.caption || '', place: p.place || '', w: p.w, h: p.h, name: p.name || '',
           removed: p.removed || null, manual: p.manual || null, timeFromFile: p.timeFromFile || false,
           captionEdited: p.captionEdited === true, placeEdited: p.placeEdited === true
-        });
+        };
+        // v21 — 중복 연결·구글 포토 메타·파일 정보 보존
+        if (p.dupOf) np.dupOf = idMap.get(p.dupOf) || null;
+        if (p.gp) { np.gp = p.gp; np.thumbUrl = p.thumbUrl || ''; if (p.src) np.src = p.src; }
+        if (p.fileName) np.fileName = p.fileName;
+        if (p.fileSize != null) np.fileSize = p.fileSize;
+        newPhotos.push(np);
       }
       newTrip.days.forEach(function (d) {
         d.id = uid('d');
         d.photos = (d.photos || []).map(function (pid) { return idMap.get(pid); }).filter(Boolean);
+        // v21 — layoutPlan(하이라이트·묶음)의 사진 id 도 새 id 로 보존
+        if (d.layoutPlan) {
+          const lp = remapLayoutPlan(d.layoutPlan, idMap);
+          if (lp && ((lp.highlights && lp.highlights.length) || (lp.groups && lp.groups.length))) d.layoutPlan = lp;
+          else delete d.layoutPlan;
+        }
       });
       newTrip.coverPhotoId = newTrip.coverPhotoId ? (idMap.get(newTrip.coverPhotoId) || null) : null;
       if (newTrip.aiJob) delete newTrip.aiJob;
@@ -1560,7 +1608,7 @@
       toast('여행을 불러왔어요');
     } catch (e) {
       console.warn('[import] failed', e);
-      toast('JSON 파일을 읽지 못했어요');
+      toast('여행 파일을 읽지 못했어요');
     }
   }
 
@@ -2095,29 +2143,18 @@
     });
   }
   let printBuildTimer = null;
-  /** 화면·내용이 바뀔 때마다 인쇄용 DOM 을 미리 만들어 둔다 (탭할 때 기다리지 않게) */
-  function schedulePrintBuild() {
-    if (printBuildTimer) clearTimeout(printBuildTimer);
-    printBuildTimer = setTimeout(function () {
-      printBuildTimer = null;
-      if (!state.trip || document.hidden) return;
-      if (printRoot.firstChild && printRoot.dataset.sig === printSig()) return;
-      buildPrint();
-      decodePrintImages();
-    }, 400);
-  }
+  /** v21 — 인쇄용 DOM 을 미리 만들지 않는다. PDF 저장 버튼은 js/pdf.js 가 화면 그대로 세로형 PDF 를 직접 만든다.
+      (메모리·속도 절약을 위해 schedulePrintBuild 는 아무 일도 하지 않는다. buildPrint 는 호환용으로 남겨 둔다) */
+  function schedulePrintBuild() { /* v21: no-op — js/pdf.js 직접 생성 */ }
   /**
-   * PDF 저장 · 인쇄 (v13)
-   * - iOS Safari 는 탭(user gesture) 안에서 바로 부른 window.print() 만 열어 준다 (await 뒤 호출 금지).
-   * - 인쇄용 DOM(#printRoot)은 화면이 바뀔 때 미리 만들어 두고, 탭에서는 서명이 다를 때만 동기로 다시 만든 뒤
-   *   같은 태스크에서 window.print() 를 부른다.
-   * - beforeprint 에서는 DOM 을 만지지 않는다 — Safari 는 인쇄 대화상자의 설정을 바꿀 때마다 beforeprint 를
-   *   다시 쏘므로, 그 안에서 DOM 을 다시 그리면 빈 페이지가 나온다.
+   * PDF 저장 (v21 — 세로형 직접 생성)
+   * window.print() 를 쓰지 않고, 화면의 `01 / N ~ N / N` 페이지 그대로를 PDF 파일로 만들어
+   * 모바일에서는 공유 시트(파일에 저장·카톡), 데스크톱에서는 자동 다운로드한다.
    */
   function printBook() {
     if (!state.trip) return;
-    if (!printRoot.firstChild || printRoot.dataset.sig !== printSig()) buildPrint();
-    window.print();
+    if (V.pdf && V.pdf.exportVertical) { V.pdf.exportVertical(state); return; }
+    console.warn('[pdf] js/pdf.js 가 없어 PDF를 만들 수 없어요');
   }
 
   /* ------------------------------------------------------------------------
@@ -2632,6 +2669,7 @@
   V.fillCityFallback = fillCityFallback;
   V.cityAutoRefresh = cityAutoRefresh;
   V.buildPrint = buildPrint;
+  V.buildViews = buildViews;
   V.computeDayLayouts = computeDayLayouts;
 
   async function init() {
@@ -2673,7 +2711,7 @@
       placeGroup: placeGroup, applyPlaceToGroup: applyPlaceToGroup, openPhotoSheet: openPhotoSheet, closePhotoSheet: closePhotoSheet,
       openPinSheet: openPinSheet, closePinSheet: closePinSheet, savePinToPhotos: savePinToPhotos, sameDayNoGps: sameDayNoGps,
       pinState: pinState, libraryCount: libraryCount,
-      printSig: printSig, computeDayLayouts: computeDayLayouts, layout: V.layout
+      printSig: printSig, computeDayLayouts: computeDayLayouts, layout: V.layout, pdf: V.pdf, buildViews: buildViews
     };
   }
 
