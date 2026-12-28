@@ -562,7 +562,7 @@
       if (pl && !places[pl]) { places[pl] = 1; n += 1; }
       if (p.lat != null && p.lng != null) gps += 1;
     });
-    return { days: (trip.days || []).length, photos: kept.length, places: n || gps };
+    return { days: (trip.days || []).filter(function (d) { return keptPids(d).length > 0; }).length, photos: kept.length, places: n || gps };
   }
   function makeEnv(state) {
     var trip = state.trip, photos = state.photos;
@@ -703,7 +703,8 @@
       var introLines = wrapLines(ctx, trip.intro, Math.min(W, 13 * 0.5 * 42 + 60), { weight: 400, size: 13, serif: false });
       y += drawLines(ctx, introLines, x0, y, { weight: 400, size: 13, serif: false, color: INK_SOFT, lineH: 1.62 }) + 12;
     }
-    var days = trip.days || [];
+    // v23 — 포함된 사진이 0장인 빈 날짜는 목차에서 감춘다 (원래 날짜 index di 는 openerPage 키로 유지)
+    var days = (trip.days || []).map(function (d, di) { return { d: d, di: di }; }).filter(function (x) { return keptPidsOf(x.d, env.photos).length > 0; });
     var hasGps = env.gps.length > 0;
 
     // 목차 행 — 남는 공간에 맞춰 글자를 살짝 줄인다
@@ -713,7 +714,8 @@
       ctx.save();
       if (!dry) { ctx.strokeStyle = LINE; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(x0, ty + 0.5); ctx.lineTo(x0 + W, ty + 0.5); ctx.stroke(); }
       ty += 1;
-      days.forEach(function (day, di) {
+      days.forEach(function (en) {
+        var day = en.d, di = en.di;
         var num = pad2(di + 1);
         var dateStr = (V.u.dateShort(day.date) + ' · DAY ' + (di + 1)).toUpperCase();
         var titleLines = wrapLines(ctx, day.title || '제목 없는 하루', W - 32 - 16 - 40, { weight: 600, size: rowTitle, serif: true });

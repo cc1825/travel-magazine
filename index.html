@@ -127,6 +127,13 @@
           <input id="pinPlaceInput" type="text" autocomplete="off" spellcheck="false" placeholder="핀을 찍으면 이름을 자동으로 찾아요 — 직접 적어도 돼요">
         </label>
         <p class="pin-place-state" id="pinPlaceState" role="status" aria-live="polite"></p>
+        <div class="pin-found" id="pinFound" hidden>
+          <div class="pin-found-text">
+            <span class="pin-found-label">FOUND HERE</span>
+            <b class="pin-found-name" id="pinFoundName"></b>
+          </div>
+          <button class="pin-found-apply" id="pinFoundApply" type="button">이 이름으로 바꾸기</button>
+        </div>
       </div>
       <div class="pin-actions">
         <button class="pin-save primary" id="pinSaveOne" type="button" disabled>이 사진에 저장</button>

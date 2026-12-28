@@ -172,7 +172,8 @@ img { -webkit-user-drag: none; }
 figure.photo { position: relative; overflow: hidden; margin: 0; background: #ddd5c8; cursor: zoom-in; border-radius: 2px; }
 figure.photo img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform .9s cubic-bezier(.2, .7, .2, 1); }
 figure.photo:hover img { transform: scale(1.035); }
-figure.photo.flash::after { content: ""; position: absolute; inset: 0; border: 2px solid var(--terra); animation: flashRing 1.7s ease-out forwards; pointer-events: none; }
+/* v23 — flash 링은 ::before (★ PICK 강조 테두리가 ::after 를 쓰므로 겹치지 않게 분리) */
+figure.photo.flash::before { content: ""; position: absolute; inset: 0; border: 2px solid var(--terra); animation: flashRing 1.7s ease-out forwards; pointer-events: none; z-index: 4; }
 @keyframes flashRing { 0% { opacity: 1; box-shadow: inset 0 0 0 0 rgba(191, 91, 58, .35); } 70% { opacity: .9; box-shadow: inset 0 0 0 26px rgba(191, 91, 58, .12); } 100% { opacity: 0; } }
 .photo-no {
   position: absolute; left: 11px; bottom: 10px; z-index: 2;
@@ -401,8 +402,12 @@ figure.photo.flash::after { content: ""; position: absolute; inset: 0; border: 2
 /* v20 — 그리드 행 높이만큼 늘어나지 않고 사진(3:4) + 캡션 높이만큼만 감싼다 (하단 흰 여백 제거) */
 .ph-card.polaroid .photo { flex: none; width: 100%; height: auto; aspect-ratio: 3 / 4; object-fit: cover; }
 .ph-card.polaroid .cap { margin-top: 9px; padding: 0 3px 2px; }
-/* AI 하이라이트가 단독 풀샷이 아닌 페이지 칸에 들어갈 때 그 칸 강조 (순서는 그대로) */
-.ph-card.hi .photo { box-shadow: inset 0 0 0 2px var(--terra); }
+/* AI 하이라이트가 단독 풀샷이 아닌 페이지 칸에 들어갈 때 그 칸 강조 (순서는 그대로)
+   v23 — inset box-shadow 는 <img> 아래에 깔려 왼쪽만 보이던 버그 → ::after 테두리 오버레이로 4면 모두 선명하게 */
+.ph-card.hi .photo::after {
+  content: ''; position: absolute; inset: 0; border: 2px solid var(--terra);
+  pointer-events: none; z-index: 3; box-sizing: border-box;
+}
 .photo-pick {
   position: absolute; left: 11px; top: 10px; z-index: 2; font-size: 8.5px; font-weight: 700; letter-spacing: .14em;
   color: #fff8ee; background: var(--terra); padding: 4px 7px 3px; border-radius: 2px; line-height: 1.2;
@@ -674,7 +679,25 @@ figure.photo.flash::after { content: ""; position: absolute; inset: 0; border: 2
 .pin-coords.has-pin { color: var(--ink); font-weight: 600; }
 .pin-place-field input { font-size: 16px; }
 .pin-place-state { margin: -2px 0 0; font-size: 10.5px; line-height: 1.5; color: var(--muted); }
+.pin-place-state.is-note { color: var(--terra-deep); font-weight: 600; }
 .pin-place-state:empty { display: none; }
+/* v23 — 직접 적은 이름은 지키면서 핀 자리에서 찾은 이름을 한 탭으로 적용 */
+.pin-found {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 8px 10px; border: 1px solid rgba(191, 91, 58, .35); border-radius: 6px;
+  background: rgba(191, 91, 58, .06);
+}
+.pin-found[hidden] { display: none; }
+.pin-found-text { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.pin-found-label { font-size: 8.5px; font-weight: 700; letter-spacing: .22em; color: var(--terra); text-transform: uppercase; }
+.pin-found-name { font-size: 12.5px; font-weight: 600; color: var(--ink); line-height: 1.35; word-break: break-word; }
+.pin-found-apply {
+  flex: none; height: 32px; padding: 0 12px; border-radius: 6px; border: 1px solid var(--terra);
+  background: var(--terra); color: #fff8ee; font-size: 11.5px; font-weight: 700; letter-spacing: .01em;
+  cursor: pointer; white-space: nowrap; transition: all .16s ease;
+}
+.pin-found-apply:hover { background: var(--terra-deep); border-color: var(--terra-deep); }
+.pin-found-apply:disabled { opacity: .4; cursor: default; }
 .pin-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 3px; }
 .pin-save {
   flex: 1 1 auto; min-height: 44px; padding: 0 16px; border-radius: 6px; border: 1px solid var(--line);

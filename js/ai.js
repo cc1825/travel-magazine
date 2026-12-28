@@ -412,7 +412,9 @@
     if (nd.subtitle) keys.push('"subtitle":"..."');
     if (nd.coverPlace) keys.push('"coverPlace":"..."');
     if (nd.intro) keys.push('"intro":"..."');
-    const dates = (nd.dayTitles || nd.dayNotes) && info && Array.isArray(info.days) ? info.days.map(function (d) { return d.date; }).filter(Boolean) : [];
+    const dates = (nd.dayTitles || nd.dayNotes) && info && Array.isArray(info.days)
+      ? ((Array.isArray(info.needDates) && info.needDates.length) ? info.needDates : info.days.map(function (d) { return d.date; }).filter(Boolean))
+      : [];
     return [
       'You are the photo editor of a warm editorial travel magazine (Kinfolk / Cereal mood).',
       'Write the missing whole-trip copy for this travel journal from the trip data below (JSON line).',
@@ -523,10 +525,23 @@
     Object.keys(raw).forEach(function (k) { add(k, raw[k]); });
     return map;
   }
-  /** AI 정리에서 '남기는 사진' 판정 — applyJob 과 똑같은 규칙 (살리기 keep 은 중복이어도 남긴다) */
-  function isKeptByAi(p, dupSet) {
+  /** v23 — 이미 중복 분류를 마친 기존 사진인가.
+      한 번 ✨ AI로 정리를 거친 사진(aiDeduped)과 레거시(v22 이하: trip.ai.dedupDone === true 이고 새 사진 표시 aiDeduped:false 가 아님),
+      그리고 수동 빼기/살리기(manual out/keep)는 다시 AI를 돌려도 p.removed 상태를 덮지 않는다. */
+  function isDedupLocked(p, trip) {
     if (!p) return false;
-    return p.manual === 'keep' || (p.manual !== 'out' && !dupSet.has(idKey(p.id)));
+    if (p.manual === 'out' || p.manual === 'keep') return true;
+    if (p.aiDeduped === true) return true;
+    if (trip && trip.ai && trip.ai.dedupDone === true && p.aiDeduped !== false) return true;
+    return false;
+  }
+  /** AI 정리에서 '남기는 사진' 판정 — applyJob 과 똑같은 규칙 (살리기 keep 은 중복이어도 남긴다 · 기존 사진은 지금 상태 그대로) */
+  function isKeptByAi(p, dupSet, trip) {
+    if (!p) return false;
+    if (p.manual === 'keep') return true;
+    if (p.manual === 'out') return false;
+    if (isDedupLocked(p, trip)) return !p.removed;   // v23 — 이미 분류된 기존 사진은 지금의 포함/제외 상태 그대로
+    return !dupSet.has(idKey(p.id));
   }
   /** AI가 한 배치를 통째로(또는 거의 다) 중복이라고 돌려보낸 과잉 응답인지 */
   function absurdDupCount(dupCount, total) {
@@ -552,6 +567,9 @@
       dupPairs(res.duplicates != null ? res.duplicates : res.duplicate).forEach(function (it) {
         const k = idKey(it.id);
         if (!byKey.has(k) || rawDups.indexOf(k) >= 0) return;
+        const pp = byKey.get(k);
+        // v23 — 이미 중복 분류를 마친 기존 사진은 AI가 다시 중복으로 불러도 무시한다 (기존 셀렉트 상태 불변)
+        if (pp && isDedupLocked(pp, trip)) return;
         rawDups.push(k);
         rawPairs.push({ k: k, ofKey: it.of ? idKey(it.of) : null });
       });
@@ -636,8 +654,9 @@
   /** 빠진 캡션(이 배치의 남긴 사진 id만) · 빠진 날짜 제목/노트(이 배치에 나온 날짜만) → 보조 호출 1회씩 */
   async function retryMissing(acc, list, trip, imgParts, label) {
     const dupSet = new Set(acc.duplicates);
-    // applyJob 과 같은 규칙 — 직접 살리기(manual==='keep')한 사진은 중복 목록에 있어도 캡션·노트 대상에서 빠지지 않는다
-    const kept = list.filter(function (p) { return isKeptByAi(p, dupSet); });
+    // applyJob 과 같은 규칙 — 직접 살리기(manual==='keep')한 사진은 중복 목록에 있어도 캡션·노트 대상에서 빠지지 않고,
+    // 이미 분류된 기존 사진은 지금의 포함/제외 상태 그대로다 (v23)
+    const kept = list.filter(function (p) { return isKeptByAi(p, dupSet, trip); });
     // 직접 손으로 적은 캡션(captionEdited)은 AI 가 덮지 않을 것이므로 보조 요청에서 빠지고 '비어 있음'도 아니다
     const missingCaps = kept.filter(function (p) { return p.captionEdited !== true && !acc.captions[idKey(p.id)]; });
     if (missingCaps.length) {
@@ -662,15 +681,21 @@
       }
     }
     const dates = uniqueDates(list);
-    const missingTitleDays = dates.filter(function (d) { return !acc.dayTitles[d]; });
-    const missingNoteDays = dates.filter(function (d) { return !acc.dayNotes[d]; });
+    // v23 — 날짜 제목이 이미 적힌 날과 사진이 0장인 날은 다시 묻지 않는다 (빈 제목만 채운다)
+    const tripDayByDate = function (d) {
+      return (trip && Array.isArray(trip.days)) ? trip.days.find(function (x) { return x.date === d; }) : null;
+    };
+    const dayTitleDone = function (d) { const day = tripDayByDate(d); return !!(day && String(day.title || '').trim()); };
+    const dayNoteDone = function (d) { const day = tripDayByDate(d); return !!(day && String(day.note || '').trim()); };
+    const missingTitleDays = dates.filter(function (d) { return !acc.dayTitles[d] && !dayTitleDone(d); });
+    const missingNoteDays = dates.filter(function (d) { return !acc.dayNotes[d] && !dayNoteDone(d); });
     const missingDays = dates.filter(function (d) { return missingTitleDays.indexOf(d) >= 0 || missingNoteDays.indexOf(d) >= 0; });
     const needTitles = missingTitleDays.length > 0;
     if (missingDays.length) {
       note(label + ' · 빠진 ' + (needTitles ? '날짜 제목·노트 ' : '에디터스 노트 ') + missingDays.length + '일만 다시 요청…', false);
       await u.nextFrame();
       const daysData = missingDays.map(function (date) {
-        const ps = list.filter(function (p) { return p.date === date && isKeptByAi(p, dupSet); });
+        const ps = list.filter(function (p) { return p.date === date && isKeptByAi(p, dupSet, trip); });
         const item = { date: date, photos: ps.length };
         const day = trip.days.find(function (d) { return d.date === date; });
         if (day && day.title) item.title = day.title;
@@ -783,13 +808,13 @@
       const pl = String(p.place || '').trim();
       if (pl && places.indexOf(pl) < 0 && places.length < 8) places.push(pl);
     });
-    const days = (trip.days || []).slice(0, 12).map(function (d) {
+    const days = (trip.days || []).filter(function (d) { return V.keptPids(d).length > 0 || needDays.indexOf(d.date) >= 0; }).slice(0, 31).map(function (d) {
       const item = { date: d.date, photos: V.keptPids(d).length };
       if (d.title) item.title = d.title;
       if (d.note) item.note = String(d.note).slice(0, 80);
       return item;
     });
-    const info = { title: trip.title || '', subtitle: trip.subtitle || '', days: days };
+    const info = { title: trip.title || '', subtitle: trip.subtitle || '', days: days, needDates: needDays };
     if (places.length) info.places = places;
     const prompt = tripCopyPrompt(info, need);
     const send = { title: need.title, subtitle: need.subtitle, coverPlace: need.coverPlace, intro: need.intro, dayTitles: need.dayTitles, dayNotes: need.dayNotes };
@@ -822,13 +847,18 @@
   function applyJob(trip, job) {
     const acc = job.acc || {};
     const photos = V.tripPhotos(trip);
+    // v23 — 이미 중복 분류를 마친 기존 사진(aiDeduped · 레거시 dedupDone · 수동 out/keep)은 잠금 —
+    //        다시 ✨ AI로 정리를 돌려도 기존 p.removed 상태를 절대 덮지 않는다 (새로 추가된 사진만 중복 분류)
+    const lockedBefore = new Set();
+    photos.forEach(function (p) { if (isDedupLocked(p, trip)) lockedBefore.add(p.id); });
     // 최종 안전장치 — 수동 빼기·살리기를 뺀 사진이 거의 전부 '중복'이면(한 번에 여행이 통째로 비는 사고) 중복 제외를 무시한다
+    // (v23: 분모 targetsN 은 잠긴 기존 사진을 포함한 전체 — 재실행에서 새 사진 몇 장이 중복이라고 해도 과잉 응답으로 오인하지 않는다)
     const dupRaw = new Set(acc.duplicates || []);
     let aiDupCandidates = 0, targetsN = 0;
     photos.forEach(function (p) {
       if (p.manual === 'out') return;
       targetsN += 1;
-      if (p.manual !== 'keep' && dupRaw.has(idKey(p.id))) aiDupCandidates += 1;
+      if (!lockedBefore.has(p.id) && p.manual !== 'keep' && dupRaw.has(idKey(p.id))) aiDupCandidates += 1;
     });
     const dupGuardedAll = absurdDupCount(aiDupCandidates, targetsN);
     const dupSet = dupGuardedAll ? new Set() : dupRaw;
@@ -837,9 +867,18 @@
       acc.dupGuardedIds = Math.max(acc.dupGuardedIds || 0, aiDupCandidates);
     }
     photos.forEach(function (p) {
-      if (p.manual === 'out') p.removed = 'manual';   // 직접 뺀 사진은 AI 가 다시 분류하지 못한다
-      else if (p.manual === 'keep') p.removed = null;
-      else p.removed = dupSet.has(idKey(p.id)) ? 'ai' : null;
+      if (p.manual === 'out') {
+        p.removed = 'manual';   // 직접 뺀 사진은 AI 가 다시 분류하지 못한다
+      } else if (p.manual === 'keep') {
+        p.removed = null;
+        p.aiDeduped = true;
+      } else if (lockedBefore.has(p.id)) {
+        // v23 — 기존 사진은 기존의 포함/제외 상태 그대로: null 이 새로 'ai' 로 빠지거나 'ai' 가 되살아나지 않는다
+        if (p.removed === undefined) p.removed = null;
+      } else {
+        p.removed = dupSet.has(idKey(p.id)) ? 'ai' : null;
+        p.aiDeduped = true;     // 이번 실행에서 중복 분류를 거침 — 다음 재실행부터는 잠금
+      }
       V.markDirtyPhoto(p);
     });
     // 중복 연결(dupOf) — 제외된 중복이 어느 채택 사진의 컷인지 저장한다 (예전 응답·체크포인트에 없으면 null → 비교 시트가 가까운 사진으로 찾는다)
@@ -847,6 +886,7 @@
       const photoByKey = new Map(photos.map(function (p) { return [idKey(p.id), p]; }));
       const accDupOf = (acc.dupOf && typeof acc.dupOf === 'object' && !Array.isArray(acc.dupOf)) ? acc.dupOf : {};
       photos.forEach(function (p) {
+        if (lockedBefore.has(p.id)) return;   // v23 — 기존 사진의 dupOf 연결은 그대로 보존
         let linked = null;
         if (p.removed === 'ai') {
           let ofKey = accDupOf[idKey(p.id)];
@@ -1226,7 +1266,7 @@
     mergeBatch: mergeBatch, retryMissing: retryMissing, retryTripCopy: retryTripCopy, applyJob: applyJob,
     needsTitle: needsTitle, needsSubtitle: needsSubtitle, needsCover: needsCover,
     needsIntro: needsIntro, needsCoverPlace: needsCoverPlace, dayNeedsNote: dayNeedsNote, dayNeedsTitle: dayNeedsTitle,
-    organizeTargets: organizeTargets,
+    organizeTargets: organizeTargets, isDedupLocked: isDedupLocked,
     batchPrompt: batchPrompt, batchParts: batchParts, tripCopyPrompt: tripCopyPrompt,
     captionPrompt: captionPrompt, notesPrompt: notesPrompt, metaLine: metaLine,
     allPhotosByTime: allPhotosByTime, startOrResume: startOrResume, isBusy: isBusy, jobState: jobState,

@@ -1,5 +1,5 @@
-/* Voyage · 여행 매거진 — offline app-shell cache (v22: 가로+세로 2장 stack · FIN 중앙 정렬 · 공유 시트 텍스트.txt 제거 · 누락 사진 방지(Image() 폴백·재시도·빈 박스 금지)) */
-const CACHE = 'voyage-shell-v22';
+/* Voyage · 여행 매거진 — offline app-shell cache (v23: ★ PICK 테두리 4면 오버레이 · 지도 핀 위치명 정확도(직접 적은 이름 보호 + 찾은 위치 원탭 적용 · formatPlace 도시명 오염 수정)) */
+const CACHE = 'voyage-shell-v23';
 const SHELL = [
   './',
   './index.html',

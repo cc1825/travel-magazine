@@ -449,7 +449,7 @@
         id: u.uid('p'), tripId: tripId,
         url: im.url + '=w1600', thumbUrl: im.url + '=w400', gp: im.url, src: 'gphotos',
         date: u.localDateStr(d), takenAt: d.toISOString(), lat: null, lng: null,
-        caption: '', place: '', w: im.w || 0, h: im.h || 0, name: '', removed: null
+        caption: '', place: '', w: im.w || 0, h: im.h || 0, name: '', removed: null, aiDeduped: false
       };
     });
   }
@@ -574,6 +574,7 @@
      - 좌표를 ~50m 격자(0.0005°)로 묶어 바로 옆 관광지라도 각각 조회한다 (v15 — 예전 250m 격자는 너무 넓었다).
      - reverse 는 zoom=18 (건물·관광지·POI 수준) — 넓은 카운티·구·리조트 이름보다 구체적인 스팟 이름을 먼저 고른다.
      - 중국(country_code=cn)은 `English · 中文`, 그 밖은 `English · 한글`.
+     - v23 — name:en 이 없을 때 도시·성(state/city) 이름이 영문 접두사로 붙지 않게 하고, 핀 자리 같은 기능의 영문 이름이 없으면 있는 이름만 반환.
      - 직접 적은 · 이미 채워진 p.place 는 절대 덮지 않는다 (AI 는 곳곳을 더 구체적으로 다듬을 수 있다).
      - 캐시: 메모리 + localStorage(voyage.geo.v2, 최대 300칸 · 격자 크기가 바뀌어 새 키). 요청 간격 ≥ 1.05초.
      - 중국 본토처럼 Nominatim 이 막히면 js/ai.js batchPrompt 의 places 가 보완한다.
@@ -625,44 +626,61 @@
   }
   function geoPickShort(r) {
     const a = (r && r.address) || {};
-    // 구체적인 POI(건물·관광지·가게)를 먼저, 넓은 동네·도시·카운티 이름은 뒤로 (v15 — zoom 18 POI 수준)
+    // v23 — 핀 좌표에 가장 가까운 구체 지명 우선: 이름 → 관광지·가게·건물 → 도로 → 동네 → 구·도시·카운티
     const list = [r && r.name, a.attraction, a.tourism, a.historic, a.leisure, a.amenity, a.shop, a.office,
-      a.building, a.neighbourhood, a.quarter, a.suburb, a.city_district, a.town, a.village, a.city, a.county];
+      a.building, a.road, a.pedestrian, a.neighbourhood, a.quarter, a.suburb, a.town, a.village, a.city_district, a.borough, a.city, a.county];
     for (let i = 0; i < list.length; i += 1) {
       const v = String(list[i] == null ? '' : list[i]).trim();
       if (v) return v;
     }
     return '';
   }
+  /** 같은 장소 기능(관광지·가게·건물)의 영문 주소 값만 — 도시·주·카운티 같은 넓은 행정구역 이름은 빌려오지 않는다 (v23) */
   function geoLatinFromAddress(a) {
-    const list = [a.attraction, a.tourism, a.historic, a.leisure, a.amenity, a.shop, a.office, a.neighbourhood, a.quarter, a.suburb, a.city_district, a.town, a.village, a.city, a.county, a.state];
-    for (let i = 0; i < list.length; i += 1) {
-      const v = String(list[i] == null ? '' : list[i]).trim();
+    const keys = ['attraction', 'tourism', 'historic', 'leisure', 'amenity', 'shop', 'office', 'building'];
+    for (let i = 0; i < keys.length; i += 1) {
+      const v = String(a[keys[i]] == null ? '' : a[keys[i]]).trim();
       if (v && RE_LATIN.test(v)) return v;
     }
     return '';
   }
-  /** Nominatim reverse 응답 → `English · 中文` (중국) / `English · 한글` (그 밖) · 같으면 하나만 */
+  /** Nominatim reverse 응답 → `English · 中文` (중국) / `English · 한글` (그 밖) · 같으면 하나만
+      v23 — name:en 이 없을 때 도시·성(state/city) 이름이 영문 접두사로 붙던 현상 수정: 핀 자리 자체의 이름이 있으면
+      같은 기능의 영문 이름(name:en · 같은 단계 address 값)만 쓰고, 없으면 있는 이름만 반환한다. */
   function formatPlace(r) {
     if (!r || typeof r !== 'object' || r.error) return '';
     const nd = (r.namedetails && typeof r.namedetails === 'object') ? r.namedetails : {};
     const a = (r.address && typeof r.address === 'object') ? r.address : {};
     const cc = String(a.country_code || '').toLowerCase();
     const short = geoPickShort(r);
-    const localRaw = String(nd.name || '').trim();
+    const ndName = String(nd.name || '').trim();
+    const nameRaw = ndName || String(r.name || '').trim();
     let en = String(nd['name:en'] || '').trim();
-    if (!en && short && RE_LATIN.test(short)) en = short;
-    if (!en) en = geoLatinFromAddress(a);
-    if (!en && localRaw && RE_LATIN.test(localRaw)) en = localRaw;
+    if (en && !RE_LATIN.test(en)) en = '';
+    if (!en && nameRaw) {
+      if (RE_LATIN.test(nameRaw)) en = nameRaw;
+      else {
+        // 같은 기능(관광지·가게·건물·도로)의 영문 주소 값만 — 옆 동네·도시 이름을 앞에 붙이지 않는다
+        const at = String(r.addresstype || '');
+        const same = (at && a[at]) ? String(a[at]).trim() : '';
+        if (same && RE_LATIN.test(same)) en = same;
+        if (!en && (at === 'road' || String(r.category || '') === 'highway')) {
+          const rd = String(a.road || a.pedestrian || '').trim();
+          if (rd && RE_LATIN.test(rd)) en = rd;
+        }
+        if (!en) en = geoLatinFromAddress(a);
+      }
+    }
+    if (!en && short && RE_LATIN.test(short)) en = short; // 이름 없는 지점 — 가장 가까운 도로·동네 이름이 라틴이면 그대로
     let local = '';
     if (cc === 'cn') {
       local = String(nd['name:zh'] || nd['name:zh-Hans'] || nd['name:zh-CN'] || '').trim();
-      if (!local && RE_CJK.test(short)) local = short;
-      if (!local && RE_CJK.test(localRaw)) local = localRaw;
+      if (!local && short && RE_CJK.test(short)) local = short;
+      if (!local && RE_CJK.test(ndName)) local = ndName;
     } else {
       local = String(nd['name:ko'] || '').trim();
-      if (!local && RE_HANGUL.test(short)) local = short;
-      if (!local && RE_HANGUL.test(localRaw)) local = localRaw;
+      if (!local && short && RE_HANGUL.test(short)) local = short;
+      if (!local && RE_HANGUL.test(ndName)) local = ndName;
     }
     en = geoCleanPart(en);
     local = geoCleanPart(local);
@@ -998,7 +1016,7 @@
             date: date, takenAt: meta.taken.toISOString(), lat: meta.lat, lng: meta.lng,
             caption: '', place: '', w: img.w, h: img.h, name: (f && f.name) || '',
             fileName: (f && f.name) || '', fileSize: (f && typeof f.size === 'number' && f.size > 0) ? f.size : null,
-            removed: null
+            removed: null, aiDeduped: false
           };
           if (meta.takenFromFile) photo.timeFromFile = true;
           const pid = photo.id;
