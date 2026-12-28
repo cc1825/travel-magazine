@@ -1,5 +1,5 @@
-/* Voyage · 여행 매거진 — offline app-shell cache (v23: ★ PICK 테두리 4면 오버레이 · 지도 핀 위치명 정확도(직접 적은 이름 보호 + 찾은 위치 원탭 적용 · formatPlace 도시명 오염 수정)) */
-const CACHE = 'voyage-shell-v23';
+/* Voyage · 여행 매거진 — offline app-shell cache (v24: AI로 정리 항목 체크박스 5개 · 고른 항목만 프롬프트·반영 · 중복 제외 체크 시 빼기·살리기 포함 전체를 새로 분류 · job.opts 이어하기) */
+const CACHE = 'voyage-shell-v24';
 const SHELL = [
   './',
   './index.html',

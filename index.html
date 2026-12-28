@@ -202,11 +202,19 @@
           <button class="ai-run ai-resume" id="aiRunResume" type="button">▶ 이어서 완료하기</button>
           <span class="ai-resume-sub" id="aiResumeSub"></span>
         </div>
+        <div class="mg-ai-opts" id="mgAiOpts" role="group" aria-label="AI로 정리할 항목">
+          <label class="ai-opt is-on" title="중복·연속촬영 컷 제외 (빼기·살리기 포함 전체를 새로 분류)"><input type="checkbox" data-ai-opt="dedup" checked><span>중복 제외</span></label>
+          <label class="ai-opt is-on" title="사진별 캡션 채우기"><input type="checkbox" data-ai-opt="captions" checked><span>캡션</span></label>
+          <label class="ai-opt is-on" title="여행 제목·부제·표지·도시·소개글·날짜 제목/노트"><input type="checkbox" data-ai-opt="copy" checked><span>제목·글</span></label>
+          <label class="ai-opt is-on" title="GPS 사진의 구체적 장소명 다듬기"><input type="checkbox" data-ai-opt="places" checked><span>장소 다듬기</span></label>
+          <label class="ai-opt is-on" title="단독 풀샷 하이라이트·묶음 추천"><input type="checkbox" data-ai-opt="layout" checked><span>하이라이트</span></label>
+        </div>
+        <p class="ai-opts-hint" id="aiOptHint">중복 제외 체크 시 빼기·살리기 포함 전체를 새로 분류해요</p>
         <div class="mg-ai-actions" id="mgAiActions">
           <button class="ai-run" id="aiRunOrganize" type="button">✨ AI로 정리</button>
         </div>
-        <p class="ai-sub" id="aiSub">중복 제외 + 캡션·제목·장소 + 하이라이트·레이아웃까지 한 번에</p>
-        <p class="ai-hint" id="aiHint">Gemini API 키를 넣으면 AI가 사진을 시간순으로 살펴봐요. <b>✨ AI로 정리</b>는 한 번에 — 중복·연속촬영 컷을 빼고, 빈 캡션·제목·부제·표지·장소·날짜 글을 채우고, 단독 1장 풀샷으로 강조할 <b>하이라이트</b>와 같이 놓으면 예쁜 <b>2·3·4장 묶음</b>까지 추천해요. 직접 고친 글과 빼기·살리기는 그대로이고, 40장마다 저장하니 중간에 끊겨도 이어서 완료할 수 있어요.</p>
+        <p class="ai-sub" id="aiSub">중복 제외 + 캡션·제목·글 + 장소 다듬기 + 하이라이트까지 한 번에</p>
+        <p class="ai-hint" id="aiHint">Gemini API 키를 넣으면 AI가 사진을 시간순으로 살펴봐요. 위에서 체크한 항목만 적용해요. <b>✨ AI로 정리</b>는 한 번에 — 중복·연속촬영 컷을 빼고, 빈 캡션·제목·부제·표지·장소·날짜 글을 채우고, 단독 1장 풀샷으로 강조할 <b>하이라이트</b>와 같이 놓으면 예쁜 <b>2·3·4장 묶음</b>까지 추천해요. 직접 고친 글과 빼기·살리기는 그대로이고, 40장마다 저장하니 중간에 끊겨도 이어서 완료할 수 있어요.</p>
         <div class="mg-ai-meta">
           <button class="ai-key-link" id="aiKeyOpen" type="button">🔑 Gemini 키 입력</button>
           <span class="ai-state" id="aiState" hidden></span>

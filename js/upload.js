@@ -449,7 +449,7 @@
         id: u.uid('p'), tripId: tripId,
         url: im.url + '=w1600', thumbUrl: im.url + '=w400', gp: im.url, src: 'gphotos',
         date: u.localDateStr(d), takenAt: d.toISOString(), lat: null, lng: null,
-        caption: '', place: '', w: im.w || 0, h: im.h || 0, name: '', removed: null, aiDeduped: false
+        caption: '', place: '', w: im.w || 0, h: im.h || 0, name: '', removed: null
       };
     });
   }
@@ -1016,7 +1016,7 @@
             date: date, takenAt: meta.taken.toISOString(), lat: meta.lat, lng: meta.lng,
             caption: '', place: '', w: img.w, h: img.h, name: (f && f.name) || '',
             fileName: (f && f.name) || '', fileSize: (f && typeof f.size === 'number' && f.size > 0) ? f.size : null,
-            removed: null, aiDeduped: false
+            removed: null
           };
           if (meta.takenFromFile) photo.timeFromFile = true;
           const pid = photo.id;

@@ -83,6 +83,7 @@
     note: $('#aiNote'), hint: $('#aiHint'), state: $('#aiState'),
     runOrganize: $('#aiRunOrganize'),
     resumeRow: $('#aiResumeRow'), resume: $('#aiRunResume'), resumeSub: $('#aiResumeSub'),
+    opts: $('#mgAiOpts'), optHint: $('#aiOptHint'), sub: $('#aiSub'),
     keyOpen: $('#aiKeyOpen'), keyPanel: $('#aiKeyPanel'), keyInput: $('#aiKeyInput'), model: $('#aiModelInput'),
     gpNote: $('#mgGpNote')
   };
@@ -98,7 +99,8 @@
   const state = {
     trips: [], trip: null, photos: new Map(), views: [], photoNo: new Map(), photoNav: new Map(),
     view: 0, side: 0, mode: 'mobile', map: null, mapEl: null, markerLayer: null,
-    uploadMode: 'append', mgTab: 'keep'
+    uploadMode: 'append', mgTab: 'keep',
+    aiOpts: { dedup: true, captions: true, copy: true, places: true, layout: true }   // v24 — AI로 정리 체크박스 선택 (기본 모두 켬)
   };
   const dirtyPhotos = new Set();
   let saveTimer = null, sheetPhotoId = null, libUrls = [];
@@ -203,7 +205,9 @@
       else trip.aiJob = null;
       changed = true;
     }
-    if (trip.ai && typeof trip.ai === 'object' && !trip.ai.dedupDone && trip.ai.at) { trip.ai.dedupDone = true; changed = true; }
+    // v14 이하에서 이미 AI 중복 분류를 마친 여행(ai.at 있음)은 v15 의 1회성 분류를 이미 마친 것으로 표시한다
+    // (v24 부터 opts 가 기록된 여행은 그대로 둔다 — 체크 해제 실행에서 dedupDone 을 거짓으로 바꾸지 않는다)
+    if (trip.ai && typeof trip.ai === 'object' && !trip.ai.dedupDone && trip.ai.at && !trip.ai.opts) { trip.ai.dedupDone = true; changed = true; }
     photos.forEach(function (p) {
       const legacy = p.cur !== undefined || p.lock !== undefined || p.lockSource !== undefined ||
         p.lockReason !== undefined || p.lockGroup !== undefined || p.an !== undefined || p.removed === undefined;
@@ -1591,9 +1595,6 @@
       };
       if (p.captionEdited) o.captionEdited = true;
       if (p.placeEdited) o.placeEdited = true;
-      // v23 — 기존 사진 셀렉트 잠금 표시(aiDeduped) 보존: true=이미 중복 분류됨 · false=새로 올린 사진
-      if (p.aiDeduped === true) o.aiDeduped = true;
-      else if (p.aiDeduped === false) o.aiDeduped = false;
       // v21 — 중복 연결(dupOf · 불러올 때 새 id 로 재매핑) · 구글 포토 메타(gp) · 파일 정보 보존
       if (p.dupOf) o.dupOf = p.dupOf;
       if (p.gp) { o.gp = p.gp; o.thumbUrl = p.thumbUrl || ''; if (p.src) o.src = p.src; }
@@ -1653,9 +1654,6 @@
         };
         // v21 — 중복 연결·구글 포토 메타·파일 정보 보존
         if (p.dupOf) np.dupOf = idMap.get(p.dupOf) || null;
-        // v23 — 기존 사진 셀렉트 잠금 표시 보존
-        if (p.aiDeduped === true) np.aiDeduped = true;
-        else if (p.aiDeduped === false) np.aiDeduped = false;
         if (p.gp) { np.gp = p.gp; np.thumbUrl = p.thumbUrl || ''; if (p.src) np.src = p.src; }
         if (p.fileName) np.fileName = p.fileName;
         if (p.fileSize != null) np.fileSize = p.fileSize;
@@ -1787,6 +1785,93 @@
       '<div class="mg-meta"><span class="mg-when">' + esc(fmtWhen(p)) + '</span>' + (isDup ? '<span class="mg-dupcue">눌러서 비교</span>' : '') + '</div>' +
       '<div class="mg-actions">' + actions.join('') + '</div></div>';
   }
+  /** 사진 관리 시트 상단 요약에 붙는 ✨ AI 정리 결과 — 마지막 실행에서 고른 항목(ai.opts)만 보여 준다.
+      dedup 을 꺼 두고 돌렸으면 "중복 0장 제외" 같은 오해 소지 문구를 붙이지 않는다. */
+  function aiRunSuffix(aiRun) {
+    if (!aiRun || aiRun.duplicates == null) return '';
+    const o = V.ai.normOpts(aiRun.opts);
+    const bits = [];
+    if (o.dedup) bits.push('중복 ' + aiRun.duplicates + '장 제외');
+    if (o.captions) bits.push('캡션 ' + aiRun.captions + '장');
+    if (!bits.length) {
+      if (o.copy) bits.push('제목·글');
+      if (o.places) bits.push('장소 ' + (aiRun.places || 0) + '곳');
+      if (o.layout) bits.push('하이라이트 ' + (aiRun.highlights || 0) + '장');
+    }
+    return ' · ✨ AI 정리됨 (' + (bits.join(' · ') || '선택 항목') + ')';
+  }
+
+  /* ---------- v24: AI로 정리 항목 체크박스 — 기본 모두 켜짐, 멈춘 작업이 있으면 그 job.opts 로 잠금 ---------- */
+  const AI_OPT_DEFS = [
+    { key: 'dedup', label: '중복 제외' },
+    { key: 'captions', label: '캡션' },
+    { key: 'copy', label: '제목·글' },
+    { key: 'places', label: '장소 다듬기' },
+    { key: 'layout', label: '하이라이트' }
+  ];
+  const AI_OPT_HINT_ON = '중복 제외 체크 시 빼기·살리기 포함 전체를 새로 분류해요';
+  const AI_OPT_HINT_OFF = '중복 제외 해제됨 — 지금 포함/제외 상태 그대로 둬요';
+  function aiOptsView() {
+    const trip = state.trip;
+    const job = (trip && trip.aiJob) ? trip.aiJob : null;
+    const busyNow = !!(V.ai && V.ai.isBusy && V.ai.isBusy());
+    return {
+      eff: V.ai.normOpts(job ? job.opts : state.aiOpts),
+      locked: !!job || busyNow,
+      hasJob: !!job,
+      busy: busyNow
+    };
+  }
+  function paintAiOpts() {
+    if (!mgEls.opts || !V.ai) return;
+    const vw = aiOptsView();
+    const eff = vw.eff;
+    mgEls.opts.querySelectorAll('input[data-ai-opt]').forEach(function (cb) {
+      const on = !!eff[cb.dataset.aiOpt];
+      cb.checked = on;
+      cb.disabled = vw.locked;
+      const lab = cb.closest('.ai-opt');
+      if (lab) {
+        lab.classList.toggle('is-on', on);
+        lab.classList.toggle('is-locked', vw.locked);
+      }
+    });
+    // 도움말 한 줄 — 중복 제외를 켜면 빼기·살리기까지 포함해 전체를 새로 분류한다는 것을 분명히 (수동 조정이 있으면 몇 장인지도)
+    if (mgEls.optHint) {
+      let hint = AI_OPT_HINT_ON;
+      let manualN = 0;
+      if (eff.dedup && state.trip) {
+        tripPhotos(state.trip).forEach(function (p) { if (p.manual === 'out' || p.manual === 'keep') manualN += 1; });
+      }
+      if (!eff.dedup) hint = AI_OPT_HINT_OFF;
+      else if (manualN > 0) hint += ' · 수동 ' + manualN + '장 포함';
+      mgEls.optHint.textContent = hint;
+      mgEls.optHint.classList.toggle('is-off', !eff.dedup);
+      mgEls.optHint.classList.toggle('has-manual', eff.dedup && manualN > 0);
+    }
+    const active = AI_OPT_DEFS.filter(function (d) { return eff[d.key]; });
+    if (mgEls.sub) {
+      if (!active.length) {
+        mgEls.sub.textContent = '적용할 항목을 하나 이상 선택해 주세요';
+        mgEls.sub.classList.add('is-warn');
+      } else if (vw.hasJob) {
+        mgEls.sub.textContent = '멈춘 AI 정리의 선택 항목 — ' + active.map(function (d) { return d.label; }).join(' · ');
+        mgEls.sub.classList.remove('is-warn');
+      } else if (active.length === AI_OPT_DEFS.length) {
+        mgEls.sub.textContent = '중복 제외 + 캡션·제목·글 + 장소 다듬기 + 하이라이트까지 한 번에';
+        mgEls.sub.classList.remove('is-warn');
+      } else {
+        mgEls.sub.textContent = '선택한 ' + active.length + '개 항목만 적용 — ' + active.map(function (d) { return d.label; }).join(' · ');
+        mgEls.sub.classList.remove('is-warn');
+      }
+    }
+    if (mgEls.runOrganize && !vw.busy) {
+      mgEls.runOrganize.disabled = vw.hasJob || !active.length;   // 끊긴 작업이 있으면 먼저 「이어서 완료하기」로 마무리한다
+      mgEls.runOrganize.title = active.length
+        ? '선택한 항목만 AI가 처리해요 — ' + active.map(function (d) { return d.label; }).join(' · ') + '. 직접 고친 글은 그대로이고, 체크한 항목만 바뀌어요.'
+        : '적용할 항목을 하나 이상 선택해 주세요';
+    }
+  }
   function renderManageSheet() {
     const trip = state.trip;
     if (!trip || manageSheet.hidden) return;
@@ -1795,8 +1880,7 @@
     const kept = photos.filter(isKeptPhoto);
     const out = photos.filter(function (p) { return !isKeptPhoto(p); });
     const aiRun = (trip.ai && trip.ai.duplicates != null) ? trip.ai : null;
-    mgEls.summary.textContent = '포함 ' + kept.length + '장 · 제외 ' + out.length + '장' +
-      (aiRun ? ' · ✨ AI 정리됨 (중복 ' + aiRun.duplicates + '장 제외 · 캡션 ' + aiRun.captions + '장)' : '');
+    mgEls.summary.textContent = '포함 ' + kept.length + '장 · 제외 ' + out.length + '장' + aiRunSuffix(aiRun);
 
     const cfg = ai.config();
     const hasKey = Boolean(cfg.key);
@@ -1819,14 +1903,13 @@
     }
     if (!busyNow) {
       mgEls.runOrganize.textContent = '✨ AI로 정리';
-      const lock = !!js;   // 끊긴 작업이 있으면 먼저 「이어서 완료하기」로 마무리한다
-      mgEls.runOrganize.disabled = lock;
-      mgEls.runOrganize.title = '사진 전체를 보고 중복·연속촬영 컷만 빼고, 캡션·제목·부제·표지·표지 장소·목차 소개글·날짜 제목·날짜 노트·장소를 채우며, 단독 1장 풀샷 하이라이트와 2·3·4장 페이지 묶음을 추천합니다 (직접 고친 글·빼기·살리기는 그대로)';
       if (!aiNoteText && js) {
         aiNoteText = 'AI 정리가 ' + js.donePhotos + ' / ' + js.totalPhotos + '장까지 저장돼 있어요 — 「이어서 완료하기」를 누르면 이어서 완료해요.';
         aiNoteError = false;
       }
     }
+    // v24 — 항목 체크박스 상태 · 안내문 · 버튼 잠금(0개 선택 · 이어하기 대기)을 한 곳에서 갱신
+    paintAiOpts();
     paintNote();
 
     mgEls.keepN.textContent = String(kept.length);
@@ -2522,8 +2605,8 @@
       if (e.target.closest('#mgAdd')) { closeManageSheet(); openUploadSheet('append'); return; }
       if (e.target.closest('#mgPdf')) { printBook(); return; }
       if (e.target.closest('#mgDone')) { closeManageSheet(); return; }
-      if (e.target.closest('#aiRunOrganize')) { V.ai.startOrResume(); return; }
-      if (e.target.closest('#aiRunResume')) { V.ai.startOrResume(); return; }
+      if (e.target.closest('#aiRunOrganize')) { V.ai.startOrResume(state.aiOpts); return; }
+      if (e.target.closest('#aiRunResume')) { V.ai.startOrResume(null); return; }
       if (e.target.closest('#aiKeyOpen')) {
         mgEls.keyPanel.hidden = !mgEls.keyPanel.hidden;
         if (!mgEls.keyPanel.hidden) mgEls.keyInput.focus();
@@ -2533,6 +2616,19 @@
       if (e.target.closest('#aiKeyTest')) { testKey(); return; }
       if (e.target.closest('#aiKeyClear')) { clearKeyClick(); return; }
     });
+
+    // v24 — AI로 정리 항목 체크박스 (끊긴 작업이 있으면 job.opts 로 잠겨 있으니 바꾸지 않고 다시 그린다)
+    if (mgEls.opts) {
+      mgEls.opts.addEventListener('change', function (e) {
+        const cb = (e.target && e.target.closest) ? e.target.closest('input[data-ai-opt]') : null;
+        if (!cb) return;
+        const trip = state.trip;
+        if ((trip && trip.aiJob) || V.ai.isBusy()) { paintAiOpts(); return; }
+        const key = cb.dataset.aiOpt;
+        if (key && Object.prototype.hasOwnProperty.call(state.aiOpts, key)) state.aiOpts[key] = cb.checked;
+        paintAiOpts();
+      });
+    }
 
     // 중복 사진 비교 시트 (#dupSheet)
     if (dupSheet) {

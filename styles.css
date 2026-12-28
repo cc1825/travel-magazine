@@ -739,6 +739,33 @@ figure.photo.flash::before { content: ""; position: absolute; inset: 0; border: 
   border-radius: 6px; padding: 10px 11px; margin-bottom: 8px;
 }
 .mg-ai-actions { display: flex; align-items: stretch; gap: 8px; }
+/* v24 — AI로 정리 항목 체크박스 (칩 한 줄 · 좁으면 줄바꿈) */
+.mg-ai-opts { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 5px; }
+.ai-opt {
+  display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 10px 0 8px;
+  border: 1px solid var(--line); border-radius: 999px; background: rgba(255, 253, 249, .72);
+  font-size: 11px; font-weight: 500; color: var(--muted); letter-spacing: -.01em; line-height: 1;
+  cursor: pointer; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent;
+  transition: border-color .15s ease, background .15s ease, color .15s ease, opacity .15s ease;
+}
+.ai-opt input {
+  -webkit-appearance: none; appearance: none; width: 14px; height: 14px; margin: 0; flex: none;
+  border: 1.5px solid #c9bcaa; border-radius: 3.5px; background: #fffdf9;
+  display: inline-grid; place-content: center; cursor: inherit; transition: background .15s ease, border-color .15s ease;
+}
+.ai-opt input::after {
+  content: ""; width: 7px; height: 4px; border-left: 1.7px solid #fff8ee; border-bottom: 1.7px solid #fff8ee;
+  transform: translateY(-1px) rotate(-45deg); opacity: 0; transition: opacity .12s ease;
+}
+.ai-opt input:checked { background: var(--terra); border-color: var(--terra); }
+.ai-opt input:checked::after { opacity: 1; }
+.ai-opt.is-on { color: var(--ink); border-color: rgba(191, 91, 58, .42); background: rgba(255, 248, 238, .96); }
+.ai-opt.is-locked { opacity: .62; cursor: default; }
+.ai-opt input:focus-visible { outline: 2px solid var(--terra-soft); outline-offset: 1px; }
+.ai-opts-hint { margin: 0 0 8px; font-size: 10px; line-height: 1.45; color: var(--muted); letter-spacing: -.005em; }
+.ai-opts-hint.is-off { color: var(--terra-deep); font-weight: 600; }
+.ai-opts-hint.has-manual { color: var(--terra-deep); font-weight: 600; }
+.ai-sub.is-warn { color: var(--terra-deep); font-weight: 600; }
 .mg-ai-actions .ai-run { flex: 1 1 0; min-width: 0; padding: 0 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ai-run {
   height: 36px; padding: 0 14px; border-radius: 999px; border: 0; cursor: pointer;
